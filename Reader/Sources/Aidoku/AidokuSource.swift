@@ -1,6 +1,6 @@
 import Foundation
 
-/// Adapts an Aidoku `.aix` package (WebAssembly) to `MangaSource`.
+/// Adapts a legacy Aidoku `.aix` package (aidoku-rs 0.2 descriptor ABI) to `MangaSource`.
 final class AidokuSource: MangaSource, @unchecked Sendable {
     let info: SourceInfo
     private let runtime: AidokuRuntime
@@ -9,13 +9,14 @@ final class AidokuSource: MangaSource, @unchecked Sendable {
     /// Aidoku filter kinds (legacy ABI).
     private enum FilterKind: Int64 { case title = 7, author = 8 }
 
-    init(info: SourceInfo, wasm: [UInt8], sourceJSON: [String: Any]) throws {
+    init(info: SourceInfo, wasm: [UInt8], sourceJSON: [String: Any], settingsJSON: Any?) throws {
         self.info = info
+        AidokuSettings.registerLegacy(sourceId: info.id, sourceJSON: sourceJSON, settingsJSON: settingsJSON)
         runtime = try AidokuRuntime(sourceId: info.id, wasm: wasm)
         listings = (sourceJSON["listings"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
         let exports = runtime.exports
         guard exports.contains("get_manga_list") || exports.contains("get_manga_details") else {
-            throw SourceError("This source was built with Aidoku's newer source API, which Reader 0.1 does not run yet.")
+            throw SourceError("Not a legacy Aidoku source")
         }
     }
 
@@ -23,7 +24,7 @@ final class AidokuSource: MangaSource, @unchecked Sendable {
         let listing = listings.first
         let result = try await runtime.run { rt -> AidokuRuntime.Value? in
             if query.isEmpty, let listing, rt.exports.contains("get_manga_listing") {
-                let rid = rt.store(.object(["name": .string(listing)]))
+                let rid = rt.store(.object(["name": .string(listing), "flags": .int(0)]))
                 return try rt.call("get_manga_listing", [rid, Int32(page)])
             }
             var filters: [AidokuRuntime.Value] = []
@@ -40,9 +41,9 @@ final class AidokuSource: MangaSource, @unchecked Sendable {
     }
 
     func mangaDetails(_ manga: Manga) async throws -> Manga {
-        let id = manga.id
+        let object = Self.object(for: manga)
         let result = try await runtime.run { rt in
-            try rt.call("get_manga_details", [rt.store(.object(["id": .string(id)]))])
+            try rt.call("get_manga_details", [rt.store(object)])
         }
         guard let result, let detailed = self.manga(from: result) else { return manga }
         var merged = manga.merged(with: detailed)
@@ -51,9 +52,9 @@ final class AidokuSource: MangaSource, @unchecked Sendable {
     }
 
     func chapters(for manga: Manga) async throws -> [Chapter] {
-        let id = manga.id
+        let object = Self.object(for: manga)
         let result = try await runtime.run { rt in
-            try rt.call("get_chapter_list", [rt.store(.object(["id": .string(id)]))])
+            try rt.call("get_chapter_list", [rt.store(object)])
         }
         return (result?.array ?? []).compactMap { c -> Chapter? in
             guard let cid = c["id"]?.string, !cid.isEmpty else { return nil }
@@ -67,14 +68,15 @@ final class AidokuSource: MangaSource, @unchecked Sendable {
     }
 
     func pages(for manga: Manga, chapter: Chapter) async throws -> [Page] {
-        let mangaId = manga.id, chapterId = chapter.id
+        // Same keys Aidoku exposes for a chapter object.
+        var fields: [String: AidokuRuntime.Value] = ["id": .string(chapter.id), "mangaId": .string(manga.id)]
+        if let title = chapter.title { fields["title"] = .string(title) }
+        if let scanlator = chapter.scanlator { fields["scanlator"] = .string(scanlator) }
+        if let number = chapter.number { fields["chapterNum"] = .float(number) }
+        if let volume = chapter.volume { fields["volumeNum"] = .float(volume) }
+        let chapterObject = AidokuRuntime.Value.object(fields)
         let result = try await runtime.run { rt -> AidokuRuntime.Value? in
-            let paramCount = rt.exports.contains("get_page_list") ? rt.paramCount("get_page_list") : 1
-            if paramCount >= 2 {
-                return try rt.call("get_page_list", [rt.store(.string(mangaId)), rt.store(.string(chapterId))])
-            }
-            let chapterObject = AidokuRuntime.Value.object(["id": .string(chapterId), "mangaId": .string(mangaId)])
-            return try rt.call("get_page_list", [rt.store(chapterObject)])
+            try rt.call("get_page_list", [rt.store(chapterObject)])
         }
         let pages = (result?.array ?? []).sorted { ($0["index"]?.int ?? 0) < ($1["index"]?.int ?? 0) }
         return pages.compactMap { p -> Page? in
@@ -95,6 +97,42 @@ final class AidokuSource: MangaSource, @unchecked Sendable {
             return request.headers
         }
         return headers ?? [:]
+    }
+
+    /// Same keys Aidoku exposes for a manga object.
+    static func object(for manga: Manga) -> AidokuRuntime.Value {
+        var fields: [String: AidokuRuntime.Value] = [
+            "id": .string(manga.id), "title": .string(manga.title),
+            "tags": .array(manga.tags.map { .string($0) }),
+            "status": .int(Int64(legacyStatus(manga.status))), "nsfw": .int(manga.isNSFW ? 2 : 0),
+            "viewer": .int(Int64(legacyViewer(manga.viewer))),
+        ]
+        if let author = manga.author { fields["author"] = .string(author) }
+        if let artist = manga.artist { fields["artist"] = .string(artist) }
+        if let summary = manga.summary { fields["description"] = .string(summary) }
+        if let cover = manga.coverURL { fields["cover"] = .string(cover.absoluteString) }
+        if let url = manga.url { fields["url"] = .string(url.absoluteString) }
+        return .object(fields)
+    }
+
+    private static func legacyStatus(_ s: PublishingStatus) -> Int {
+        switch s {
+        case .unknown: 0
+        case .ongoing: 1
+        case .completed: 2
+        case .cancelled: 3
+        case .hiatus: 4
+        }
+    }
+
+    private static func legacyViewer(_ v: ReadingMode?) -> Int {
+        switch v {
+        case .rightToLeft?: 1
+        case .leftToRight?: 2
+        case .vertical?: 3
+        case .webtoon?: 4
+        case nil: 0
+        }
     }
 
     private func manga(from v: AidokuRuntime.Value) -> Manga? {
@@ -122,8 +160,4 @@ final class AidokuSource: MangaSource, @unchecked Sendable {
             url: v["url"]?.string.flatMap(URL.init(string:)),
             isNSFW: (v["nsfw"]?.int ?? 0) >= 2, viewer: viewer)
     }
-}
-
-extension AidokuRuntime {
-    func paramCount(_ export: String) -> Int { exportParamCount[export] ?? 1 }
 }

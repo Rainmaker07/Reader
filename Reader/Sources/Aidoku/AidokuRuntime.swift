@@ -18,6 +18,7 @@ final class AidokuRuntime: @unchecked Sendable {
         var headers: [String: String] = [:]
         var body: Data?
         var response: HTTP.Response?
+        var bytesRead = 0
         init(method: String) { self.method = method }
     }
 
@@ -142,7 +143,7 @@ final class AidokuRuntime: @unchecked Sendable {
 
     init(sourceId: String, wasm: [UInt8]) throws {
         self.sourceId = sourceId
-        defaultsPrefix = "aidoku.\(sourceId)."
+        defaultsPrefix = AidokuSettings.legacyKey(sourceId, "")
         queue = DispatchQueue(label: "aidoku.\(sourceId)", qos: .userInitiated)
         var failure: Error?
         queue.sync {
@@ -221,9 +222,11 @@ final class AidokuRuntime: @unchecked Sendable {
         case ("std", "create_array"): return put(.array([]))
         case ("std", "create_date"): return put(.date(a[0].double))
         case ("std", "typeof"): return ret(value(a[0].i32)?.kind ?? 0)
-        case ("std", "string_len"): return ret(Int32(value(a[0].i32)?.string?.utf8.count ?? 0))
+        case ("std", "string_len"):
+            if case .string(let s)? = value(a[0].i32) { return ret(Int32(s.utf8.count)) }
+            return ret(-1)
         case ("std", "read_string"):
-            if let s = value(a[0].i32)?.string {
+            if case .string(let s)? = value(a[0].i32), a[2].i32 >= 0, Int(a[2].i32) <= s.utf8.count {
                 engine.write(Array(s.utf8.prefix(Int(a[2].i32))), to: a[1].i32)
             }
             return []
@@ -232,7 +235,7 @@ final class AidokuRuntime: @unchecked Sendable {
         case ("std", "read_bool"): return ret(value(a[0].i32)?.bool == true ? 1 : 0)
         case ("std", "read_date"): return [.f64(value(a[0].i32)?.double ?? -1)]
         case ("std", "read_date_string"):
-            guard let s = value(a[0].i32)?.string else { return [.f64(-1)] }
+            guard case .string(let s)? = value(a[0].i32) else { return [.f64(-1)] }
             let format = str(1, 2)
             let locale = a.count > 4 ? str(3, 4) : ""
             let zone = a.count > 6 ? str(5, 6) : ""
@@ -284,7 +287,7 @@ final class AidokuRuntime: @unchecked Sendable {
 
         // ---------- net ----------
         case ("net", "init"):
-            let methods = ["GET", "POST", "HEAD", "PUT", "DELETE"]
+            let methods = ["GET", "POST", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS", "CONNECT", "TRACE"]
             return put(.request(NetRequest(method: methods.indices.contains(a[0].int) ? methods[a[0].int] : "GET")))
         case ("net", "close"): values[a[0].i32] = nil; return []
         case ("net", "set_url"):
@@ -299,7 +302,10 @@ final class AidokuRuntime: @unchecked Sendable {
         case ("net", "set_rate_limit"), ("net", "set_rate_limit_period"):
             return []
         case ("net", "send"):
-            if case .request(let r)? = value(a[0].i32) { perform(r) }
+            if case .request(let r)? = value(a[0].i32) {
+                r.bytesRead = 0
+                perform(r)
+            }
             return []
         case ("net", "get_url"):
             if case .request(let r)? = value(a[0].i32) { return put(.string(r.response?.url?.absoluteString ?? r.url)) }
@@ -308,11 +314,17 @@ final class AidokuRuntime: @unchecked Sendable {
             if case .request(let r)? = value(a[0].i32) { return ret(Int32(r.response?.status ?? 0)) }
             return ret(0)
         case ("net", "get_data_size"):
-            if case .request(let r)? = value(a[0].i32) { return ret(Int32(r.response?.data.count ?? 0)) }
-            return ret(0)
+            if case .request(let r)? = value(a[0].i32), let data = r.response?.data { return ret(Int32(data.count - r.bytesRead)) }
+            return ret(-1)
         case ("net", "get_data"):
+            // Successive reads continue where the previous one stopped, like Aidoku.
             if case .request(let r)? = value(a[0].i32), let data = r.response?.data {
-                engine.write(Array(data.prefix(Int(a[2].i32))), to: a[1].i32)
+                let size = Int(a[2].i32)
+                if size > 0, r.bytesRead + size <= data.count {
+                    let start = data.startIndex + r.bytesRead
+                    engine.write(Array(data[start..<start + size]), to: a[1].i32)
+                    r.bytesRead += size
+                }
             }
             return []
         case ("net", "get_header"):
@@ -366,7 +378,9 @@ final class AidokuRuntime: @unchecked Sendable {
         case ("html", "body"):
             if let doc = element(0) as? Document { return put(doc.body().map { .html(.element($0)) }) }
             return ret(-1)
-        case ("html", "text"): return put(node(0).flatMap { try? Self.text(of: $0) }.map { .string($0) })
+        case ("html", "text"):
+            if case .string(let s)? = value(a[0].i32) { return put(.string(s.trimmingCharacters(in: .whitespacesAndNewlines))) }
+            return put(node(0).flatMap { try? Self.text(of: $0) }.map { .string($0) })
         case ("html", "untrimmed_text"):
             if let e = element(0) { return put(.string((try? e.text(trimAndNormaliseWhitespace: false)) ?? "")) }
             return ret(-1)
@@ -391,7 +405,7 @@ final class AidokuRuntime: @unchecked Sendable {
             default: return ret(-1)
             }
         case ("html", "escape"):
-            return put(value(a[0].i32)?.string.map { .string(Entities.escape($0)) })
+            return put(value(a[0].i32)?.string.map { .string(Entities.escape($0)) })  // strings or node text
         case ("html", "unescape"):
             return put(value(a[0].i32)?.string.map { .string((try? Entities.unescape($0)) ?? $0) })
         case ("html", "id"): return put(element(0).map { .string($0.id()) })

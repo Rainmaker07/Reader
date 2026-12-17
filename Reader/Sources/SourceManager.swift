@@ -109,8 +109,18 @@ final class SourceManager {
             let wasm = try [UInt8](Data(contentsOf: dir.appending(path: "main.wasm")))
             let jsonData = (try? Data(contentsOf: dir.appending(path: "source.json"))) ?? Data("{}".utf8)
             let json = (try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]) ?? [:]
-            let sendableJSON = SendableBox(json)
-            return try await Task.detached { try AidokuSource(info: info, wasm: wasm, sourceJSON: sendableJSON.value) }.value
+            let settings = (try? Data(contentsOf: dir.appending(path: "settings.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) }
+            let box = SendableBox((json, settings))
+            return try await Task.detached { () throws -> any MangaSource in
+                // 2025 sources export `start`/`free_result` and `get_search_manga_list`;
+                // legacy ones export `get_manga_list(filters, page)` and `get_manga_details`.
+                let exports = try WasmBinary(wasm).exports
+                if exports["get_search_manga_list"] != nil || exports["free_result"] != nil {
+                    return try AidokuNextSource(info: info, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1)
+                }
+                return try AidokuSource(info: info, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1)
+            }.value
         case .builtin:
             throw SourceError("Built-in sources are not installable")
         }
@@ -252,12 +262,14 @@ final class SourceManager {
             let packageURL = dir.appending(path: "package.aix")
             try payload.write(to: packageURL)
             let archive = try ZipArchive(url: packageURL)
-            guard let wasm = archive.entries.first(where: { $0.path.hasSuffix("main.wasm") }) else {
+            guard archive.entries.contains(where: { $0.path.hasSuffix("main.wasm") }) else {
                 throw SourceError("Package has no main.wasm")
             }
-            try archive.extract(wasm).write(to: dir.appending(path: "main.wasm"))
-            if let json = archive.entries.first(where: { $0.path.hasSuffix("source.json") }) {
-                try archive.extract(json).write(to: dir.appending(path: "source.json"))
+            // Payload/main.wasm, source.json, settings.json, filters.json, Icon.png …
+            for entry in archive.entries where !entry.path.hasSuffix("/") && !entry.path.contains("__MACOSX") {
+                let name = (entry.path as NSString).lastPathComponent
+                guard !name.isEmpty, !name.hasPrefix(".") else { continue }
+                try archive.extract(entry).write(to: dir.appending(path: name))
             }
             try? fm.removeItem(at: packageURL)
         case .builtin:

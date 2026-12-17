@@ -35,10 +35,13 @@ protocol MangaSource: AnyObject, Sendable {
     func pages(for manga: Manga, chapter: Chapter) async throws -> [Page]
     /// Headers the source wants attached when images are downloaded (referer, cookies…).
     func imageHeaders(for url: URL) async -> [String: String]
+    /// Lets a source fetch and post-process a page image itself. `nil` means "use a plain request".
+    func loadImage(url: URL, context: [String: String]?) async throws -> Data?
 }
 
 extension MangaSource {
     func imageHeaders(for url: URL) async -> [String: String] { [:] }
+    func loadImage(url: URL, context: [String: String]?) async throws -> Data? { nil }
 }
 
 struct SourceError: LocalizedError {

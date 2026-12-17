@@ -34,6 +34,26 @@ actor ImageLoader {
                 guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
                 let data = try archive.extract(entry)
                 return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
+            case .sourceImage(let url, let sourceId, let context):
+                let source = await MainActor.run { SourceManager.shared.source(id: sourceId) }
+                var data = try await source?.loadImage(url: url, context: context)
+                if data == nil {
+                    var request = URLRequest(url: url)
+                    let extra = await source?.imageHeaders(for: url) ?? [:]
+                    headers.merging(extra) { $1 }.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+                    data = try await HTTP.send(request).data
+                }
+                guard let data else { throw SourceError("Image unavailable") }
+                return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
+            case .remoteArchiveEntry(let url, let path):
+                let local = URL.cachesDirectory.appending(path: "archive-\(abs(url.absoluteString.hashValue)).zip")
+                if !FileManager.default.fileExists(atPath: local.path(percentEncoded: false)) {
+                    try await HTTP.send(URLRequest(url: url)).data.write(to: local)
+                }
+                let archive = try self.archive(at: local)
+                guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
+                let data = try archive.extract(entry)
+                return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
             default:
                 return try await Task.detached(priority: .userInitiated) { try Self.decodeLocal(page, maxDimension: maxDimension) }.value
             }
@@ -61,6 +81,8 @@ actor ImageLoader {
         case .pdf(let url, let index): "\(url.path)#pdf\(index)"
         case .data(let data): "data-\(data.hashValue)"
         case .text(let text): "text-\(text.hashValue)"
+        case .sourceImage(let url, let sourceId, _): "\(sourceId)#\(url.absoluteString)"
+        case .remoteArchiveEntry(let url, let entry): "\(url.absoluteString)#\(entry)"
         }
     }
 
@@ -83,7 +105,7 @@ actor ImageLoader {
             return pdfPage.thumbnail(of: size, for: .mediaBox)
         case .text(let text):
             return renderText(text)
-        case .remote:
+        case .remote, .sourceImage, .remoteArchiveEntry:
             throw SourceError("Remote page needs async loading")
         }
     }

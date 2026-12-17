@@ -89,6 +89,10 @@ enum Page: Hashable, Sendable {
     case pdf(URL, index: Int)
     case data(Data)
     case text(String)
+    /// Fetched through the source (custom request and/or image processing).
+    case sourceImage(URL, sourceId: String, context: [String: String]?)
+    /// An image inside a remote ZIP archive.
+    case remoteArchiveEntry(URL, entry: String)
 }
 
 struct SearchResults: Sendable {
