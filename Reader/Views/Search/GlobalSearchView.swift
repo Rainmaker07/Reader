@@ -1,0 +1,91 @@
+import SwiftUI
+
+/// Searches every enabled source at once, Paperback-style.
+struct GlobalSearchView: View {
+    @Environment(SourceManager.self) private var manager
+    @State private var query = ""
+    @State private var results: [String: [Manga]] = [:]
+    @State private var errors: [String: String] = [:]
+    @State private var pending: Set<String> = []
+    @State private var task: Task<Void, Never>?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                if query.isEmpty {
+                    ContentUnavailableView("Search All Sources", systemImage: "magnifyingglass",
+                                           description: Text("Results from your library, MangaDex and installed extensions."))
+                        .padding(.top, 60)
+                }
+                ForEach(manager.browsableSources, id: \.info.id) { source in
+                    let id = source.info.id
+                    if !query.isEmpty, pending.contains(id) || !(results[id] ?? []).isEmpty || errors[id] != nil {
+                        section(for: source)
+                    }
+                }
+            }
+            .padding(.vertical)
+        }
+        .navigationTitle("Search")
+        .searchable(text: $query, prompt: "Titles")
+        .onSubmit(of: .search) { run() }
+        .mangaNavigation()
+    }
+
+    private func section(for source: any MangaSource) -> some View {
+        let id = source.info.id
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                SourceIcon(info: source.info, size: 22)
+                Text(source.info.name).font(.headline)
+                if pending.contains(id) { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal)
+
+            if let error = errors[id] {
+                Text(error).font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 12) {
+                        ForEach(results[id] ?? [], id: \.id) { manga in
+                            NavigationLink(value: manga) {
+                                CoverCard(title: manga.title, coverURL: manga.coverURL, sourceId: id)
+                                    .frame(width: 112)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+    }
+
+    private func run() {
+        task?.cancel()
+        results = [:]
+        errors = [:]
+        let q = query
+        let sources = manager.browsableSources
+        pending = Set(sources.map(\.info.id))
+        task = Task {
+            await withTaskGroup(of: (String, Result<[Manga], Error>).self) { group in
+                for source in sources {
+                    group.addTask {
+                        do { return (source.info.id, .success(try await source.search(query: q, page: 1, next: nil).items)) }
+                        catch { return (source.info.id, .failure(error)) }
+                    }
+                }
+                for await (id, result) in group {
+                    guard !Task.isCancelled else { return }
+                    switch result {
+                    case .success(let items): results[id] = items
+                    case .failure(let error): errors[id] = error.localizedDescription
+                    }
+                    pending.remove(id)
+                }
+            }
+        }
+    }
+}

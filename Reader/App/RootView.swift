@@ -1,0 +1,43 @@
+import SwiftUI
+
+enum AppTab: Hashable {
+    case library, browse, history, settings, search
+}
+
+struct RootView: View {
+    @State private var tab: AppTab = .library
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("Library", systemImage: "books.vertical.fill", value: AppTab.library) {
+                NavigationStack { LibraryView() }
+            }
+            Tab("Browse", systemImage: "safari.fill", value: AppTab.browse) {
+                NavigationStack { BrowseView() }
+            }
+            Tab("History", systemImage: "clock.fill", value: AppTab.history) {
+                NavigationStack { HistoryView() }
+            }
+            Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) {
+                NavigationStack { SettingsView() }
+            }
+            Tab(value: AppTab.search, role: .search) {
+                NavigationStack { GlobalSearchView() }
+            }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+    }
+}
+
+/// Shared navigation destinations for manga detail pages.
+struct MangaNavigation: ViewModifier {
+    func body(content: Content) -> some View {
+        content.navigationDestination(for: Manga.self) { manga in
+            MangaDetailView(manga: manga)
+        }
+    }
+}
+
+extension View {
+    func mangaNavigation() -> some View { modifier(MangaNavigation()) }
+}

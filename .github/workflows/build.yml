@@ -1,0 +1,66 @@
+name: Build iOS
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (unsigned, iphoneos)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | grep -v -i beta | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Resolve packages
+        run: xcodebuild -resolvePackageDependencies -project Reader.xcodeproj -scheme Reader -clonedSourcePackagesDirPath build/SourcePackages
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Reader.xcodeproj \
+            -scheme Reader \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee build/xcodebuild.log | grep -E "error:|warning: .*(deprecated|unavailable)|BUILD (SUCCEEDED|FAILED)|\*\*" || true
+          grep -q "BUILD SUCCEEDED" build/xcodebuild.log
+
+      - name: Show errors
+        if: failure()
+        run: grep -E "error:" -A3 build/xcodebuild.log | head -300 || true
+
+      - name: Package unsigned IPA
+        run: |
+          APP=build/DerivedData/Build/Products/Release-iphoneos/Reader.app
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          (cd build/ipa && zip -qry ../Reader-unsigned.ipa Payload)
+          ls -la build/Reader-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reader-unsigned-ipa
+          path: build/Reader-unsigned.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore

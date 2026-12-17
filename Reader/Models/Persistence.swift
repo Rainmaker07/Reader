@@ -1,0 +1,79 @@
+import Foundation
+import SwiftData
+
+/// A title saved to the library.
+@Model
+final class LibraryEntry {
+    @Attribute(.unique) var key: String
+    var sourceId: String
+    var mangaId: String
+    var title: String
+    var coverURLString: String?
+    var mangaData: Data?
+    var addedAt: Date
+    var lastReadAt: Date?
+    var lastChapterCount: Int = 0
+    var unreadCount: Int = 0
+
+    init(manga: Manga) {
+        key = manga.key
+        sourceId = manga.sourceId
+        mangaId = manga.id
+        title = manga.title
+        coverURLString = manga.coverURL?.absoluteString
+        mangaData = try? JSONEncoder().encode(manga)
+        addedAt = .now
+    }
+
+    var manga: Manga {
+        if let mangaData, let decoded = try? JSONDecoder().decode(Manga.self, from: mangaData) {
+            return decoded
+        }
+        return Manga(sourceId: sourceId, id: mangaId, title: title, coverURL: coverURLString.flatMap(URL.init(string:)))
+    }
+
+    func update(with manga: Manga) {
+        title = manga.title
+        coverURLString = manga.coverURL?.absoluteString
+        mangaData = try? JSONEncoder().encode(manga)
+    }
+}
+
+/// Reading position for one chapter. Also powers the History tab.
+@Model
+final class ChapterProgress {
+    @Attribute(.unique) var key: String
+    var mangaKey: String
+    var sourceId: String
+    var mangaId: String
+    var chapterId: String
+    var mangaTitle: String
+    var chapterTitle: String
+    var coverURLString: String?
+    var mangaData: Data?
+    var chapterData: Data?
+    var page: Int
+    var pageCount: Int
+    var completed: Bool
+    var updatedAt: Date
+
+    init(manga: Manga, chapter: Chapter) {
+        key = "\(manga.key)|\(chapter.id)"
+        mangaKey = manga.key
+        sourceId = manga.sourceId
+        mangaId = manga.id
+        chapterId = chapter.id
+        mangaTitle = manga.title
+        chapterTitle = chapter.displayTitle
+        coverURLString = manga.coverURL?.absoluteString
+        mangaData = try? JSONEncoder().encode(manga)
+        chapterData = try? JSONEncoder().encode(chapter)
+        page = 0
+        pageCount = 0
+        completed = false
+        updatedAt = .now
+    }
+
+    var manga: Manga? { mangaData.flatMap { try? JSONDecoder().decode(Manga.self, from: $0) } }
+    var chapter: Chapter? { chapterData.flatMap { try? JSONDecoder().decode(Chapter.self, from: $0) } }
+}

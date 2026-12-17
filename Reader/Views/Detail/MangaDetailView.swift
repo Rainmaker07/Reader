@@ -1,0 +1,311 @@
+import SwiftData
+import SwiftUI
+
+struct MangaDetailView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(SourceManager.self) private var manager
+    @Query private var libraryMatches: [LibraryEntry]
+    @Query private var progress: [ChapterProgress]
+
+    @State private var manga: Manga
+    @State private var chapters: [Chapter] = []
+    @State private var loading = true
+    @State private var error: String?
+    @State private var expanded = false
+    @State private var session: ReaderSession?
+    @State private var ascending = false
+
+    init(manga: Manga) {
+        _manga = State(initialValue: manga)
+        let key = manga.key
+        _libraryMatches = Query(filter: #Predicate<LibraryEntry> { $0.key == key })
+        _progress = Query(filter: #Predicate<ChapterProgress> { $0.mangaKey == key })
+    }
+
+    private var source: (any MangaSource)? { manager.source(id: manga.sourceId) }
+    private var libraryEntry: LibraryEntry? { libraryMatches.first }
+    private var progressByChapter: [String: ChapterProgress] {
+        Dictionary(progress.map { ($0.chapterId, $0) }, uniquingKeysWith: { a, b in a.updatedAt > b.updatedAt ? a : b })
+    }
+
+    private var sortedChapters: [Chapter] { ascending ? chapters.reversed() : chapters }
+
+    /// Most recently read unfinished chapter, else the oldest unread one.
+    private var continueTarget: (chapter: Chapter, page: Int)? {
+        let map = progressByChapter
+        if let last = progress.sorted(by: { $0.updatedAt > $1.updatedAt }).first,
+           let chapter = chapters.first(where: { $0.id == last.chapterId }) {
+            if !last.completed { return (chapter, last.page) }
+            if let index = chapters.firstIndex(of: chapter), index > 0 { return (chapters[index - 1], 0) }
+        }
+        if let firstUnread = chapters.last(where: { map[$0.id]?.completed != true }) { return (firstUnread, 0) }
+        return chapters.last.map { ($0, 0) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                actions
+                if let summary = manga.summary, !summary.isEmpty {
+                    summaryView(summary)
+                }
+                if !manga.tags.isEmpty {
+                    TagFlow(tags: manga.tags)
+                        .padding(.horizontal)
+                }
+                chapterList
+            }
+            .padding(.bottom, 40)
+        }
+        .background(alignment: .top) { backdrop }
+        .navigationTitle(manga.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let url = manga.url {
+                    ShareLink(item: url)
+                }
+            }
+        }
+        .refreshable { await load() }
+        .task { await load() }
+        .fullScreenCover(item: $session) { session in
+            ReaderView(session: session)
+        }
+    }
+
+    // MARK: Sections
+
+    private var backdrop: some View {
+        RemoteImage(url: manga.coverURL, sourceId: manga.sourceId)
+            .frame(height: 380)
+            .blur(radius: 40, opaque: true)
+            .overlay(LinearGradient(colors: [.clear, Color(.systemBackground)], startPoint: .top, endPoint: .bottom))
+            .opacity(0.65)
+            .clipped()
+            .ignoresSafeArea()
+    }
+
+    private var header: some View {
+        HStack(alignment: .bottom, spacing: 16) {
+            CoverCard(title: "", coverURL: manga.coverURL, sourceId: manga.sourceId)
+                .frame(width: 128)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(manga.title)
+                    .font(.title2.bold())
+                    .lineLimit(4)
+                if let author = manga.author {
+                    Text(author).font(.subheadline).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    if manga.status != .unknown {
+                        Label(manga.status.label, systemImage: manga.status == .completed ? "checkmark.seal.fill" : "clock.fill")
+                    }
+                    if let name = source?.info.name {
+                        Label(name, systemImage: "square.stack.3d.up.fill")
+                    }
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .labelStyle(.titleAndIcon)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal)
+        .padding(.top, 12)
+    }
+
+    private var actions: some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 12) {
+                Button {
+                    toggleLibrary()
+                } label: {
+                    Label(libraryEntry == nil ? "Add to Library" : "In Library",
+                          systemImage: libraryEntry == nil ? "plus" : "checkmark")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+
+                Button {
+                    if let target = continueTarget {
+                        session = ReaderSession(manga: manga, chapters: chapters, chapter: target.chapter, startPage: target.page)
+                    }
+                } label: {
+                    Label(progress.isEmpty ? "Start Reading" : "Continue", systemImage: "book.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(chapters.isEmpty)
+            }
+            .controlSize(.large)
+            .font(.subheadline.weight(.semibold))
+        }
+        .padding(.horizontal)
+    }
+
+    private func summaryView(_ summary: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(summary)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(expanded ? nil : 4)
+            Button(expanded ? "Less" : "More") {
+                withAnimation(.snappy) { expanded.toggle() }
+            }
+            .font(.callout.weight(.semibold))
+        }
+        .padding(.horizontal)
+    }
+
+    private var chapterList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(chapters.isEmpty ? "Chapters" : "\(chapters.count) Chapters")
+                    .font(.title3.bold())
+                Spacer()
+                Button {
+                    withAnimation(.snappy) { ascending.toggle() }
+                } label: {
+                    Image(systemName: ascending ? "arrow.up" : "arrow.down")
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+
+            if loading && chapters.isEmpty {
+                ProgressView().frame(maxWidth: .infinity).padding(40)
+            } else if let error, chapters.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn't Load Chapters", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { Task { await load() } }.buttonStyle(.glass)
+                }
+            } else {
+                let map = progressByChapter
+                LazyVStack(spacing: 0) {
+                    ForEach(sortedChapters) { chapter in
+                        chapterRow(chapter, progress: map[chapter.id])
+                        Divider().padding(.leading)
+                    }
+                }
+            }
+        }
+    }
+
+    private func chapterRow(_ chapter: Chapter, progress: ChapterProgress?) -> some View {
+        Button {
+            session = ReaderSession(manga: manga, chapters: chapters, chapter: chapter,
+                                    startPage: progress?.completed == false ? progress?.page ?? 0 : 0)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(chapter.displayTitle)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(progress?.completed == true ? .secondary : .primary)
+                        .lineLimit(2)
+                    HStack(spacing: 6) {
+                        if let date = chapter.date {
+                            Text(date, format: .dateTime.day().month().year())
+                        }
+                        if let group = chapter.scanlator {
+                            Text("· \(group)").lineLimit(1)
+                        }
+                        if let p = progress, !p.completed, p.pageCount > 0 {
+                            Text("· Page \(p.page + 1) of \(p.pageCount)").foregroundStyle(.tint)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if progress?.completed == true {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 12)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if progress?.completed == true {
+                Button("Mark as Unread", systemImage: "circle") { setRead(false, chapters: [chapter]) }
+            } else {
+                Button("Mark as Read", systemImage: "checkmark.circle") { setRead(true, chapters: [chapter]) }
+            }
+            if let index = chapters.firstIndex(of: chapter) {
+                Button("Mark Previous as Read", systemImage: "checkmark.circle.badge.questionmark") {
+                    setRead(true, chapters: Array(chapters[index...]))
+                }
+            }
+        }
+    }
+
+    // MARK: Actions
+
+    private func load() async {
+        guard let source else {
+            error = "The source for this title is not installed."
+            loading = false
+            return
+        }
+        loading = true
+        error = nil
+        async let detailsTask = source.mangaDetails(manga)
+        async let chaptersTask = source.chapters(for: manga)
+        do {
+            let details = try await detailsTask
+            manga = details
+            libraryEntry?.update(with: details)
+        } catch {
+            self.error = error.localizedDescription
+        }
+        do {
+            chapters = try await chaptersTask
+            if let entry = libraryEntry {
+                let readIds = Set(progress.filter(\.completed).map(\.chapterId))
+                entry.unreadCount = chapters.filter { !readIds.contains($0.id) }.count
+                entry.lastChapterCount = chapters.count
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func toggleLibrary() {
+        if let entry = libraryEntry {
+            context.delete(entry)
+        } else {
+            let entry = LibraryEntry(manga: manga)
+            let readIds = Set(progress.filter(\.completed).map(\.chapterId))
+            entry.unreadCount = chapters.filter { !readIds.contains($0.id) }.count
+            entry.lastChapterCount = chapters.count
+            context.insert(entry)
+        }
+    }
+
+    private func setRead(_ read: Bool, chapters targets: [Chapter]) {
+        let map = progressByChapter
+        for chapter in targets {
+            let record = map[chapter.id] ?? {
+                let p = ChapterProgress(manga: manga, chapter: chapter)
+                context.insert(p)
+                return p
+            }()
+            record.completed = read
+            if !read { record.page = 0 }
+        }
+        if let entry = libraryEntry {
+            let readIds = Set(progress.filter(\.completed).map(\.chapterId)).union(read ? targets.map(\.id) : [])
+                .subtracting(read ? [] : targets.map(\.id))
+            entry.unreadCount = chapters.filter { !readIds.contains($0.id) }.count
+        }
+    }
+}
