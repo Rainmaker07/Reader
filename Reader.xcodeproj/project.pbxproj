@@ -282,7 +282,7 @@
 			repositoryURL = "https://github.com/swiftwasm/WasmKit";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.1.0;
+				minimumVersion = 0.5.1;
 			};
 		};
 		AA0000000000000000000202 /* XCRemoteSwiftPackageReference "SwiftSoup" */ = {
