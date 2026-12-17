@@ -118,7 +118,7 @@ final class WasmEngine {
 
     func read(_ pointer: Int32, _ length: Int32) -> [UInt8] {
         guard let memory, length > 0, pointer >= 0 else { return [] }
-        return memory.withUnsafeMutableBufferPointer(offset: UInt(pointer), count: Int(length)) { Array($0) }
+        return (try? memory.withUnsafeMutableBufferPointer(offset: UInt(pointer), count: Int(length)) { Array($0) }) ?? []
     }
 
     func readString(_ pointer: Int32, _ length: Int32) -> String {
@@ -133,7 +133,7 @@ final class WasmEngine {
 
     func write(_ bytes: [UInt8], to pointer: Int32) {
         guard let memory, !bytes.isEmpty, pointer >= 0 else { return }
-        memory.withUnsafeMutableBufferPointer(offset: UInt(pointer), count: bytes.count) { buffer in
+        _ = try? memory.withUnsafeMutableBufferPointer(offset: UInt(pointer), count: bytes.count) { buffer in
             buffer.copyBytes(from: bytes)
         }
     }
