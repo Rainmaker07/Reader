@@ -39,7 +39,8 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
 
     /// Sources signal a Cloudflare block with an error mentioning it ("CLOUDFLARE BYPASS ERROR").
     private static func isCloudflareError(_ error: Error) -> Bool {
-        error.localizedDescription.localizedCaseInsensitiveContains("cloudflare")
+        let text = error.localizedDescription
+        return ["cloudflare", "waf", "captcha", "challenge"].contains { text.localizedCaseInsensitiveContains($0) }
     }
 
     /// Runs `operation`; if the source reports a Cloudflare block, opens the page the source names

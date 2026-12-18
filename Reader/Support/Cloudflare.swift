@@ -8,17 +8,33 @@ import WebKit
 /// web view (sharing the app's User-Agent) loads the page. Once Cloudflare sets `cf_clearance`, the web view's
 /// cookies are copied into `HTTPCookieStorage.shared` and the original request is sent again.
 enum Cloudflare {
+    /// Phrases that appear on bot-check pages (lowercased).
+    static let challengePhrases = [
+        "just a moment", "checking your browser", "verify you are human", "verifying you are human",
+        "attention required", "captcha", "security check", "ddos-guard", "performing security verification",
+        "enable javascript and cookies to continue", "checking if the site connection is secure",
+    ]
+
+    /// Whether page text (any case) looks like a bot-check page.
+    static func looksLikeChallenge(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        return challengePhrases.contains { lowered.contains($0) }
+    }
+
     static func isChallenge(_ response: HTTP.Response) -> Bool {
         guard [403, 429, 503].contains(response.status) else { return false }
         let headers = Dictionary(response.headers.map { ($0.key.lowercased(), $0.value.lowercased()) },
                                  uniquingKeysWith: { first, _ in first })
         if headers["cf-mitigated"] == "challenge" { return true }
-        guard headers["server"]?.contains("cloudflare") == true else { return false }
         let body = String(decoding: response.data.prefix(256 * 1024), as: UTF8.self)
-        return body.contains("challenge-platform")
-            || body.contains("cf_chl_")
-            || body.contains("cf-browser-verification")
-            || body.contains("<title>Just a moment")
+        if headers["server"]?.contains("cloudflare") == true,
+           body.contains("challenge-platform") || body.contains("cf_chl_")
+            || body.contains("cf-browser-verification") || body.contains("<title>Just a moment") {
+            return true
+        }
+        // Other firewalls: a small HTML page that talks about a check instead of data.
+        let type = headers["content-type"] ?? ""
+        return response.data.count < 128 * 1024 && (type.contains("html") || type.isEmpty) && looksLikeChallenge(body)
     }
 
     /// The `cf_clearance` cookie stored for a host, if any.
@@ -81,6 +97,41 @@ final class CloudflareSolver {
     private var waiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
     private var declined: [String: Date] = [:]
     private var window: UIWindow?
+    /// Hosts where a silent attempt failed (or didn't help) recently: go straight to the visible page.
+    private var silentFailed: [String: Date] = [:]
+
+    /// Tries to pass a check without showing anything: loads the site in a hidden web view and waits for the
+    /// check page to turn into the real page. Automatic checks (JavaScript, "verifying…") usually clear; checks
+    /// that need a tap don't, and those fall back to the visible page.
+    private func silentSolve(url: URL, host: String) async -> Bool {
+        if let failed = silentFailed[host], Date().timeIntervalSince(failed) < 600 { return false }
+        guard UIApplication.shared.applicationState == .active else { return false }
+        let view = HeadlessWebView()
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in HTTPCookieStorage.shared.cookies(for: url) ?? [] { await store.setCookie(cookie) }
+        view.load(URLRequest(url: url))
+        let script = "(document.title + ' ' + (document.body ? document.body.innerText.slice(0, 800) : '')).toLowerCase()"
+        let deadline = Date().addingTimeInterval(14)
+        var passed = false
+        while Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(700))
+            guard let text = await view.evaluate(script),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if !Cloudflare.looksLikeChallenge(text) { passed = true; break }
+        }
+        view.webView.stopLoading()
+        guard passed else {
+            silentFailed[host] = Date()
+            return false
+        }
+        // Let the page finish setting its cookies, then hand them to URLSession.
+        try? await Task.sleep(for: .milliseconds(500))
+        await Cloudflare.syncCookiesFromWebView()
+        return true
+    }
+
+    /// Called when a retry after a silent pass still met the check, so the next one shows the page.
+    func silentDidNotHelp(host: String) { silentFailed[host] = Date() }
 
     /// Shows the challenge for `url` and returns whether it was passed. Concurrent calls for the same host share one web view.
     func solve(url: URL) async -> Bool {
@@ -90,7 +141,12 @@ final class CloudflareSolver {
         return await withCheckedContinuation { continuation in
             let isFirst = waiters[host] == nil
             waiters[host, default: []].append(continuation)
-            if isFirst { enqueue(Challenge(url: url, host: host, automatic: true)) }
+            if isFirst {
+                let challenge = Challenge(url: url, host: host, automatic: true)
+                Task {
+                    if await silentSolve(url: url, host: host) { complete(challenge, solved: true) } else { enqueue(challenge) }
+                }
+            }
         }
     }
 
@@ -99,7 +155,10 @@ final class CloudflareSolver {
         guard let host = url.host()?.lowercased() else { return false }
         return await withCheckedContinuation { continuation in
             waiters[host, default: []].append(continuation)
-            enqueue(Challenge(url: url, host: host, automatic: false))
+            let challenge = Challenge(url: url, host: host, automatic: false)
+            Task {
+                if await silentSolve(url: url, host: host) { complete(challenge, solved: true) } else { enqueue(challenge) }
+            }
         }
     }
 

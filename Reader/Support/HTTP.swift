@@ -56,7 +56,11 @@ enum HTTP {
 
         guard interactive, Cloudflare.isChallenge(response), let url = request.url else { return response }
         guard await CloudflareSolver.shared.solve(url: url) else { return response }
-        return try await throttled(request, minInterval: minInterval, image: image)
+        let retried = try await throttled(request, minInterval: minInterval, image: image)
+        if Cloudflare.isChallenge(retried), let host = url.host()?.lowercased() {
+            await CloudflareSolver.shared.silentDidNotHelp(host: host)
+        }
+        return retried
     }
 
     private static func isRateLimited(_ response: Response) -> Bool {

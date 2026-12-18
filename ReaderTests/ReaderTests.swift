@@ -103,3 +103,21 @@ final class LocalSourceTests: XCTestCase {
         XCTAssertEqual(LocalSource.guessSeriesName("Some Series Vol.3"), "Some Series")
     }
 }
+
+final class ChallengeDetectionTests: XCTestCase {
+    private func response(_ status: Int, _ body: String, headers: [String: String] = ["Content-Type": "text/html"]) -> HTTP.Response {
+        HTTP.Response(status: status, headers: headers, url: nil, data: Data(body.utf8))
+    }
+
+    func testRecognisesCheckPages() {
+        XCTAssertTrue(Cloudflare.looksLikeChallenge("Just a moment..."))
+        XCTAssertTrue(Cloudflare.looksLikeChallenge("Please verify you are human"))
+        XCTAssertFalse(Cloudflare.looksLikeChallenge("One Piece — chapter 1100"))
+    }
+
+    func testDetectsOtherFirewallsOnBlockedStatuses() {
+        XCTAssertTrue(Cloudflare.isChallenge(response(403, "<html><title>Security check</title>Please solve the captcha</html>")))
+        XCTAssertFalse(Cloudflare.isChallenge(response(200, "captcha")), "only blocked statuses count")
+        XCTAssertFalse(Cloudflare.isChallenge(response(403, "{\"error\":\"forbidden\"}", headers: ["Content-Type": "application/json"])))
+    }
+}

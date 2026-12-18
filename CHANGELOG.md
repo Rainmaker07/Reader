@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.8]
+
+### Added
+- Bot checks are now passed quietly: when a site (or a Paperback extension, with a "WAF", "captcha" or "challenge" error) hits a check, Reader first tries to clear it in a hidden web view and retries. Only if that fails does the visible page open.
+- Recognises more firewalls than Cloudflare (small HTML check pages on 403, 429 and 503 responses).
+
 ## [0.1.7]
 
 ### Changed
