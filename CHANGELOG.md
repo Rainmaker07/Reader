@@ -1,18 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.5]
 
 ### Added
 - App lock: Face ID, a separate passcode, or both (either one, or both required), with a "lock after" delay and a blank app-switcher screen.
 - Library tags: coloured chips with counts, a tag editor, and tagging from the title page or the library.
 - Title pages show five genres and hide the rest behind "Show more".
-
-### Changed
-- Removed the per-source tabs from the Library.
-
-## [0.2.0]
-
-### Added
+- Paperback repositories that name bundles `source.js` now install correctly.
 - Downloads and offline reading: download chapters per title, a queue and storage screen, delete-after-reading, and offline fallback on title pages.
 - Per-source settings screen (Aidoku `settings.json`), plus website, cookie and uninstall tools for every source.
 - Aidoku filters and home pages (2025 API) and filters for legacy sources.
