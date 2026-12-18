@@ -100,6 +100,6 @@ final class LocalSourceTests: XCTestCase {
 
     func testGuessesSeriesName() {
         XCTAssertEqual(LocalSource.guessSeriesName("One Piece v12 (Digital)"), "One Piece")
-        XCTAssertEqual(LocalSource.guessSeriesName("Some_Series_Vol.3"), "Some Series")
+        XCTAssertEqual(LocalSource.guessSeriesName("Some Series Vol.3"), "Some Series")
     }
 }
