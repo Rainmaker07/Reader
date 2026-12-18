@@ -313,7 +313,7 @@
   const ms = (d) => { if (d === undefined || d === null || d === '') return null; const t = +new Date(d); return isNaN(t) ? null : t; };
 
   api.load = function (sourceId) {
-    const containers = [g.Sources, g.source, g.module && g.module.exports, g.exports, g].filter(Boolean);
+    const containers = [g.Sources, g._Sources, g.source, g.module && g.module.exports, g.exports, g].filter(Boolean);
     let entry = null, info = null;
     for (const c of containers) {
       if (!entry && c[sourceId]) entry = c[sourceId];
