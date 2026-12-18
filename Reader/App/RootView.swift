@@ -6,6 +6,7 @@ enum AppTab: Hashable {
 
 struct RootView: View {
     @State private var tab: AppTab = .library
+    @AppStorage("legal.accepted") private var accepted = false
 
     var body: some View {
         TabView(selection: $tab) {
@@ -26,6 +27,9 @@ struct RootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .sheet(isPresented: Binding(get: { !accepted }, set: { _ in })) {
+            WelcomeNotice { accepted = true }
+        }
     }
 }
 

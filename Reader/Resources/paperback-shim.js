@@ -454,6 +454,22 @@
     return headers;
   };
 
+  // Cloudflare hooks: the source may name the page to open, and may want the cookies afterwards.
+  api.cloudflare = async function () {
+    const s = api.source;
+    const fn = s.getCloudflareBypassRequestAsync || s.getCloudflareBypassRequest;
+    if (typeof fn !== 'function') return null;
+    const req = await fn.call(s);
+    if (!req || !req.url) return null;
+    return { url: String(req.url), headers: req.headers || {} };
+  };
+
+  api.saveCookies = async function (cookies) {
+    const s = api.source;
+    if (typeof s.saveCloudflareBypassCookies === 'function') await s.saveCloudflareBypassCookies(cookies);
+    return true;
+  };
+
   // Entry point used by Swift: always reports through __native.result.
   g.__pb_invoke = function (callId, method, argsJSON) {
     let args;

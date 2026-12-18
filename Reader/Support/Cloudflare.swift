@@ -39,6 +39,19 @@ enum Cloudflare {
         for cookie in cookies { HTTPCookieStorage.shared.setCookie(cookie) }
     }
 
+    /// Removes the cookies that apply to one site from both stores.
+    @MainActor
+    static func clearCookies(for url: URL) async {
+        guard let host = url.host else { return }
+        for cookie in HTTPCookieStorage.shared.cookies ?? [] where matches(cookie, host: host) {
+            HTTPCookieStorage.shared.deleteCookie(cookie)
+        }
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in await store.allCookies() where matches(cookie, host: host) {
+            await store.deleteCookie(cookie)
+        }
+    }
+
     /// Removes cookies from both the URLSession store and the web view store.
     @MainActor
     static func clearAllCookies() async {
@@ -60,6 +73,7 @@ final class CloudflareSolver {
         let host: String
         /// Automatic challenges close themselves once `cf_clearance` arrives; manual ones wait for Done.
         let automatic: Bool
+        var waitsForUser: Bool { !automatic }
     }
 
     private var current: Challenge?
@@ -77,6 +91,15 @@ final class CloudflareSolver {
             let isFirst = waiters[host] == nil
             waiters[host, default: []].append(continuation)
             if isFirst { enqueue(Challenge(url: url, host: host, automatic: true)) }
+        }
+    }
+
+    /// Opens `url` and waits until the user taps Done or Cancel. Used when a source asks for a bypass itself.
+    func solveManually(url: URL) async -> Bool {
+        guard let host = url.host()?.lowercased() else { return false }
+        return await withCheckedContinuation { continuation in
+            waiters[host, default: []].append(continuation)
+            enqueue(Challenge(url: url, host: host, automatic: false))
         }
     }
 
@@ -154,7 +177,15 @@ struct CloudflareView: View {
             ChallengeWebView(challenge: challenge, reloadToken: reloadToken, loading: $loading) { onFinish(true) }
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .top) {
-                    if challenge.automatic {
+                    if challenge.waitsForUser {
+                        Label("Pass the check or log in, then tap Done.", systemImage: "checkmark.shield")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                            .padding(.horizontal, 12).padding(.top, 4)
+                    } else {
                         Label("Complete the check if one appears. This closes by itself once the site lets you in.",
                               systemImage: "checkmark.shield")
                             .font(.footnote)

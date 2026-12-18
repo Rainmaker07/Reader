@@ -14,6 +14,9 @@ final class LibraryEntry {
     var lastReadAt: Date?
     var lastChapterCount: Int = 0
     var unreadCount: Int = 0
+    /// Ids of the `LibraryCategory` rows this title belongs to.
+    var categoryIds: [String] = []
+    var lastCheckedAt: Date?
 
     init(manga: Manga) {
         key = manga.key
@@ -76,4 +79,18 @@ final class ChapterProgress {
 
     var manga: Manga? { mangaData.flatMap { try? JSONDecoder().decode(Manga.self, from: $0) } }
     var chapter: Chapter? { chapterData.flatMap { try? JSONDecoder().decode(Chapter.self, from: $0) } }
+}
+
+/// A user-made shelf in the library.
+@Model
+final class LibraryCategory {
+    @Attribute(.unique) var id: String
+    var name: String
+    var order: Int
+
+    init(name: String, order: Int, id: String = UUID().uuidString) {
+        self.id = id
+        self.name = name
+        self.order = order
+    }
 }

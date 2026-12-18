@@ -33,7 +33,43 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
     }
     private struct PagesDTO: Decodable { let pages: [String]; let html: String? }
 
+    // MARK: Cloudflare
+
+    private struct Bypass: Decodable { let url: String? }
+
+    /// Sources signal a Cloudflare block with an error mentioning it ("CLOUDFLARE BYPASS ERROR").
+    private static func isCloudflareError(_ error: Error) -> Bool {
+        error.localizedDescription.localizedCaseInsensitiveContains("cloudflare")
+    }
+
+    /// Runs `operation`; if the source reports a Cloudflare block, opens the page the source names
+    /// (or its website) in the web view, hands the cookies back to the source and tries once more.
+    private func recovering<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch {
+            guard Self.isCloudflareError(error), await solveChallenge() else { throw error }
+            return try await operation()
+        }
+    }
+
+    private func solveChallenge() async -> Bool {
+        let bypass = (try? await runtime.decode(Bypass?.self, "cloudflare", [])) ?? nil
+        guard let url = bypass?.url.flatMap(Self.url) ?? info.website, await CloudflareSolver.shared.solveManually(url: url) else {
+            return false
+        }
+        let cookies = (HTTPCookieStorage.shared.cookies(for: url) ?? []).map { cookie in
+            ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path]
+        }
+        _ = try? await runtime.invoke("saveCookies", [cookies])
+        return true
+    }
+
     func search(query: String, page: Int, next: String?) async throws -> SearchResults {
+        try await recovering { try await searchOnce(query: query, page: page, next: next) }
+    }
+
+    private func searchOnce(query: String, page: Int, next: String?) async throws -> SearchResults {
         try await waitReady()
         let metadata: Any? = next.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed) }
         if page > 1 && metadata == nil { return SearchResults(items: [], hasMore: false, next: nil) }
@@ -49,6 +85,10 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
     }
 
     func mangaDetails(_ manga: Manga) async throws -> Manga {
+        try await recovering { try await detailsOnce(manga) }
+    }
+
+    private func detailsOnce(_ manga: Manga) async throws -> Manga {
         try await waitReady()
         let d = try await runtime.decode(Details.self, "details", [manga.id])
         let detailed = Manga(
@@ -60,6 +100,10 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
     }
 
     func chapters(for manga: Manga) async throws -> [Chapter] {
+        try await recovering { try await chaptersOnce(for: manga) }
+    }
+
+    private func chaptersOnce(for manga: Manga) async throws -> [Chapter] {
         try await waitReady()
         let list = try await runtime.decode([ChapterDTO].self, "chapters", [manga.id])
         let mapped = list.map { c in
@@ -76,6 +120,10 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
     }
 
     func pages(for manga: Manga, chapter: Chapter) async throws -> [Page] {
+        try await recovering { try await pagesOnce(for: manga, chapter: chapter) }
+    }
+
+    private func pagesOnce(for manga: Manga, chapter: Chapter) async throws -> [Page] {
         try await waitReady()
         let dto = try await runtime.decode(PagesDTO.self, "pages", [manga.id, chapter.id])
         if let html = dto.html, dto.pages.isEmpty { return [.text(Self.stripHTML(html))] }

@@ -1,0 +1,54 @@
+name: Tests
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner image
+        default: macos-26
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit tests (simulator)
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_2[6-9]*.app /Applications/Xcode.app 2>/dev/null | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Test
+        run: |
+          set -o pipefail
+          mkdir -p build
+          DEVICE=$(xcrun simctl list devices available iPhone | grep -oE 'iPhone[^()]*' | head -1 | sed 's/ *$//')
+          echo "Simulator: $DEVICE"
+          xcodebuild test \
+            -project Reader.xcodeproj \
+            -scheme Reader \
+            -destination "platform=iOS Simulator,name=$DEVICE" \
+            -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build/test.log | grep -E "error:|Test Case|Executed|TEST (SUCCEEDED|FAILED)" || true
+          grep -q "TEST SUCCEEDED" build/test.log
+
+      - name: Show errors
+        if: failure()
+        run: grep -E "error:" -A3 build/test.log | head -200 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-log
+          path: build/test.log
+          if-no-files-found: ignore

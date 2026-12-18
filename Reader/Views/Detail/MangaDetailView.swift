@@ -14,6 +14,7 @@ struct MangaDetailView: View {
     @State private var expanded = false
     @State private var session: ReaderSession?
     @State private var ascending = false
+    @State private var offline = false
 
     init(manga: Manga) {
         _manga = State(initialValue: manga)
@@ -62,6 +63,11 @@ struct MangaDetailView: View {
         .navigationTitle(manga.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if manga.sourceId != LocalSource.sourceId, !chapters.isEmpty {
+                    downloadMenu
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if let url = manga.url {
                     ShareLink(item: url)
@@ -159,6 +165,42 @@ struct MangaDetailView: View {
         .padding(.horizontal)
     }
 
+    private var unreadChapters: [Chapter] {
+        let map = progressByChapter
+        return chapters.filter { map[$0.id]?.completed != true }
+    }
+
+    private var downloadMenu: some View {
+        let downloads = DownloadManager.shared
+        // Chapters are listed newest first, so the oldest unread chapters are at the end.
+        let oldestUnread = Array(unreadChapters.reversed())
+        return Menu {
+            Button("Next Chapter", systemImage: "arrow.down.circle") {
+                downloads.download(Array(oldestUnread.prefix(1)), of: manga)
+            }
+            Button("Next 5 Chapters", systemImage: "arrow.down.circle") {
+                downloads.download(Array(oldestUnread.prefix(5)), of: manga)
+            }
+            Button("Next 10 Chapters", systemImage: "arrow.down.circle") {
+                downloads.download(Array(oldestUnread.prefix(10)), of: manga)
+            }
+            Button("All Unread", systemImage: "arrow.down.circle.fill") {
+                downloads.download(oldestUnread, of: manga)
+            }
+            Button("All Chapters", systemImage: "arrow.down.to.line") {
+                downloads.download(Array(chapters.reversed()), of: manga)
+            }
+            if !downloads.downloads(for: manga.key).isEmpty {
+                Divider()
+                Button("Delete Downloads", systemImage: "trash", role: .destructive) {
+                    downloads.delete(mangaKey: manga.key)
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.down.circle")
+        }
+    }
+
     private var chapterList: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -175,6 +217,14 @@ struct MangaDetailView: View {
             }
             .padding(.horizontal)
             .padding(.bottom, 8)
+
+            if offline {
+                Label("Offline. Showing saved chapters. Downloaded chapters can still be read.", systemImage: "wifi.slash")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+            }
 
             if loading && chapters.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).padding(40)
@@ -199,6 +249,16 @@ struct MangaDetailView: View {
     }
 
     private func chapterRow(_ chapter: Chapter, progress: ChapterProgress?) -> some View {
+        HStack(spacing: 0) {
+            chapterButton(chapter, progress: progress)
+            DownloadStateButton(manga: manga, chapter: chapter)
+                .font(.title3)
+                .padding(.trailing)
+        }
+        .contextMenu { chapterMenu(chapter, progress: progress) }
+    }
+
+    private func chapterButton(_ chapter: Chapter, progress: ChapterProgress?) -> some View {
         Button {
             session = ReaderSession(manga: manga, chapters: chapters, chapter: chapter,
                                     startPage: progress?.completed == false ? progress?.page ?? 0 : 0)
@@ -228,16 +288,32 @@ struct MangaDetailView: View {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal)
+            .padding(.leading)
+            .padding(.trailing, 8)
             .padding(.vertical, 12)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .contextMenu {
+    }
+
+    @ViewBuilder
+    private func chapterMenu(_ chapter: Chapter, progress: ChapterProgress?) -> some View {
+        Group {
             if progress?.completed == true {
                 Button("Mark as Unread", systemImage: "circle") { setRead(false, chapters: [chapter]) }
             } else {
                 Button("Mark as Read", systemImage: "checkmark.circle") { setRead(true, chapters: [chapter]) }
+            }
+            if manga.sourceId != LocalSource.sourceId {
+                if DownloadManager.shared.isDownloaded(manga, chapter) {
+                    Button("Delete Download", systemImage: "trash", role: .destructive) {
+                        DownloadManager.shared.delete(DownloadManager.id(manga: manga, chapter: chapter))
+                    }
+                } else {
+                    Button("Download", systemImage: "arrow.down.circle") {
+                        DownloadManager.shared.download([chapter], of: manga)
+                    }
+                }
             }
             if let index = chapters.firstIndex(of: chapter) {
                 Button("Mark Previous as Read", systemImage: "checkmark.circle.badge.questionmark") {
@@ -251,7 +327,8 @@ struct MangaDetailView: View {
 
     private func load() async {
         guard let source else {
-            error = "The source for this title is not installed."
+            // Source missing (or uninstalled): fall back to what is saved on the device.
+            showOffline(reason: "The source for this title is not installed.")
             loading = false
             return
         }
@@ -267,16 +344,34 @@ struct MangaDetailView: View {
             self.error = error.localizedDescription
         }
         do {
-            chapters = try await chaptersTask
+            let loaded = try await chaptersTask
+            chapters = loaded
+            offline = false
+            error = nil
+            ChapterCache.save(loaded, for: manga.key)
             if let entry = libraryEntry {
                 let readIds = Set(progress.filter(\.completed).map(\.chapterId))
                 entry.unreadCount = chapters.filter { !readIds.contains($0.id) }.count
                 entry.lastChapterCount = chapters.count
             }
         } catch {
-            self.error = error.localizedDescription
+            showOffline(reason: error.localizedDescription)
         }
         loading = false
+    }
+
+    /// Shows the last known chapter list, plus anything downloaded, when the source can't be reached.
+    private func showOffline(reason: String) {
+        var known = ChapterCache.load(for: manga.key) ?? []
+        let downloaded = DownloadManager.shared.downloads(for: manga.key).compactMap(\.chapter)
+        for chapter in downloaded where !known.contains(where: { $0.id == chapter.id }) { known.append(chapter) }
+        if known.isEmpty {
+            error = reason
+        } else {
+            if chapters.isEmpty { chapters = known }
+            offline = true
+            error = nil
+        }
     }
 
     private func toggleLibrary() {

@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import JavaScriptCore
@@ -25,7 +26,8 @@ final class AidokuNextRuntime: @unchecked Sendable {
         case image(CGImage)
         case canvas(Canvas)
         case js(JSContext)
-        case font
+        case font(CTFont)
+        case webview(HeadlessWebView)
     }
 
     final class Request {
@@ -44,6 +46,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
         let height: Int
         var translate = CGPoint.zero
         var scale = CGSize(width: 1, height: 1)
+        var rotation: CGFloat = 0
 
         init?(width: Int, height: Int) {
             guard width > 0, height > 0,
@@ -55,21 +58,42 @@ final class AidokuNextRuntime: @unchecked Sendable {
             self.height = height
         }
 
+        /// Runs `body` with a top-left origin and the transform the source set
+        /// (a point `p` ends up at `rotate(scale * (p + translate))`).
+        func withTransform(_ body: (CGContext) -> Void) {
+            context.saveGState()
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            context.rotate(by: rotation)
+            context.scaleBy(x: scale.width, y: scale.height)
+            context.translateBy(x: translate.x, y: translate.y)
+            body(context)
+            context.restoreGState()
+        }
+
         /// Draws `image` (optionally cropped to `source`, top-left coordinates) into `dest` (top-left coordinates).
         func draw(_ image: CGImage, source: CGRect?, dest: CGRect) {
             var img = image
             if let source, let cropped = image.cropping(to: source.integral) { img = cropped }
-            let d = CGRect(x: dest.minX * scale.width + translate.x, y: dest.minY * scale.height + translate.y,
-                           width: dest.width * scale.width, height: dest.height * scale.height)
-            context.draw(img, in: CGRect(x: d.minX, y: CGFloat(height) - d.minY - d.height, width: d.width, height: d.height))
+            withTransform { ctx in
+                ctx.interpolationQuality = .high
+                // The context is flipped, so flip back locally to draw the image upright.
+                ctx.translateBy(x: dest.minX, y: dest.maxY)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.draw(img, in: CGRect(x: 0, y: 0, width: dest.width, height: dest.height))
+            }
         }
     }
 
     let sourceId: String
     private let queue: DispatchQueue
-    private var engine: WasmEngine!
-    private var values: [Int32: Value] = [:]
+    var engine: WasmEngine!
+    var values: [Int32: Value] = [:]
     private var nextId: Int32 = 1
+    /// Pace requested by the source through `net.set_rate_limit`.
+    var rateInterval: TimeInterval?
+    /// Values the source sent with `env.send_partial_result` during the current call.
+    var partials: [Data] = []
 
     init(sourceId: String, wasm: [UInt8]) throws {
         self.sourceId = sourceId
@@ -189,6 +213,11 @@ final class AidokuNextRuntime: @unchecked Sendable {
             Thread.sleep(forTimeInterval: Double(max(0, a[0].i32)))
             return []
         case ("env", "send_partial_result"):
+            let pointer = a[0].i32
+            if pointer > 0 {
+                let len = Int(engine.readInt32(pointer))
+                if len >= 8 { partials.append(Data(engine.read(pointer + 8, len - 8))) }
+            }
             return []
 
         // ---------- std ----------
@@ -261,16 +290,20 @@ final class AidokuNextRuntime: @unchecked Sendable {
             r.timeout = max(1, a[1].double)
             return ret(0)
         case ("net", "set_rate_limit"):
+            // permits per period; unit 0 seconds, 1 minutes, 2 hours
+            let permits = max(1, Double(a[0].i32)), period = max(0, Double(a[1].i32))
+            let unit: Double = a[2].i32 == 2 ? 3600 : a[2].i32 == 1 ? 60 : 1
+            rateInterval = period * unit / permits
             return []
         case ("net", "send"):
             guard let r = request(a[0].i32) else { return ret(-1) }
             guard r.url != nil else { return ret(-9) }
-            Self.perform([r])
+            Self.perform([r], minInterval: rateInterval)
             return ret(r.failed ? -10 : 0)
         case ("net", "send_all"):
             let count = max(0, Int(a[1].i32))
             let requests = (0..<count).compactMap { request(engine.readInt32(a[0].i32 + Int32($0 * 4))) }
-            Self.perform(requests)
+            Self.perform(requests, minInterval: rateInterval)
             return ret(requests.contains { $0.failed } ? -10 : 0)
         case ("net", "data_len"):
             guard let r = request(a[0].i32) else { return ret(-1) }
@@ -474,20 +507,18 @@ final class AidokuNextRuntime: @unchecked Sendable {
         case ("js", "context_create"):
             guard let ctx = JSContext() else { return ret(-2) }
             return put(.js(ctx))
-        case ("js", "context_eval"), ("js", "context_eval_async"):
+        case ("js", "context_eval"):
             guard case .js(let ctx)? = value(a[0].i32) else { return ret(-2) }
-            ctx.exception = nil
-            let result = ctx.evaluateScript(str(1, 2))
-            if ctx.exception != nil { return ret(-1) }
-            guard let result, !result.isUndefined, !result.isNull else { return ret(-1) }
-            return string(result.toString())
+            return string(evaluate(ctx, str(1, 2), awaitPromise: false))
+        case ("js", "context_eval_async"):
+            guard case .js(let ctx)? = value(a[0].i32) else { return ret(-2) }
+            return string(evaluate(ctx, str(1, 2), awaitPromise: true))
         case ("js", "context_get"):
             guard case .js(let ctx)? = value(a[0].i32) else { return ret(-2) }
             guard let v = ctx.objectForKeyedSubscript(str(1, 2)), !v.isUndefined, !v.isNull else { return ret(-1) }
             return string(v.toString())
         case ("js", _):
-            // Web views are not available to sources in this version.
-            return ret(-4)
+            return handleWebView(name, a)
 
         // ---------- canvas ----------
         case ("canvas", "new_context"):
@@ -497,6 +528,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
             guard case .canvas(let c)? = value(a[0].i32) else { return ret(-1) }
             c.translate = CGPoint(x: a[1].double, y: a[2].double)
             c.scale = CGSize(width: a[3].double == 0 ? 1 : a[3].double, height: a[4].double == 0 ? 1 : a[4].double)
+            c.rotation = a.count > 5 ? CGFloat(a[5].double) : 0
             return ret(0)
         case ("canvas", "copy_image"):
             guard case .canvas(let c)? = value(a[0].i32), let img = image(a[1].i32) else { return ret(-1) }
@@ -507,13 +539,21 @@ final class AidokuNextRuntime: @unchecked Sendable {
             guard case .canvas(let c)? = value(a[0].i32), let img = image(a[1].i32) else { return ret(-1) }
             c.draw(img, source: nil, dest: CGRect(x: a[2].double, y: a[3].double, width: a[4].double, height: a[5].double))
             return ret(0)
-        case ("canvas", "fill"), ("canvas", "stroke"), ("canvas", "draw_text"):
-            return ret(0)
+        case ("canvas", "fill"):
+            return ret(canvasFill(a))
+        case ("canvas", "stroke"):
+            return ret(canvasStroke(a))
+        case ("canvas", "draw_text"):
+            return ret(canvasText(a))
         case ("canvas", "get_image"):
             guard case .canvas(let c)? = value(a[0].i32), let img = c.context.makeImage() else { return ret(-1) }
             return put(.image(img))
-        case ("canvas", "new_font"), ("canvas", "system_font"), ("canvas", "load_font"):
-            return put(.font)
+        case ("canvas", "new_font"):
+            return canvasFont(name: str(0, 1))
+        case ("canvas", "system_font"):
+            return put(.font(Self.systemFont(weight: Int(a[0].i32))))
+        case ("canvas", "load_font"):
+            return canvasLoadFont(url: str(0, 1))
         case ("canvas", "new_image"):
             guard let img = Self.cgImage(Data(engine.read(a[0].i32, a[1].i32))) else { return ret(-2) }
             return put(.image(img))
@@ -533,7 +573,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
 
     // MARK: Helpers
 
-    static func perform(_ requests: [Request]) {
+    static func perform(_ requests: [Request], minInterval: TimeInterval? = nil) {
         let group = DispatchGroup()
         for r in requests {
             guard let urlString = r.url,
@@ -548,7 +588,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
             group.enter()
             Task.detached {
                 do {
-                    r.response = try await HTTP.send(req)
+                    r.response = try await HTTP.send(req, minInterval: minInterval)
                     r.failed = false
                 } catch {
                     r.failed = true

@@ -1,0 +1,105 @@
+import XCTest
+@testable import Reader
+
+final class PostcardTests: XCTestCase {
+    func testRoundTrip() throws {
+        var w = PostcardWriter()
+        w.u32(300)
+        w.i32(-42)
+        w.i64(-1_000_000)
+        w.f32(1.5)
+        w.string("héllo")
+        w.bool(true)
+        w.option(Optional("x")) { $0.string($1) }
+        w.option(Optional<String>.none) { $0.string($1) }
+        w.stringArray(["a", "b"])
+
+        var r = PostcardReader(w.data)
+        XCTAssertEqual(try r.u32(), 300)
+        XCTAssertEqual(try r.i32(), -42)
+        XCTAssertEqual(try r.i64(), -1_000_000)
+        XCTAssertEqual(try r.f32(), 1.5)
+        XCTAssertEqual(try r.string(), "héllo")
+        XCTAssertTrue(try r.bool())
+        XCTAssertEqual(try r.option { try $0.string() }, "x")
+        XCTAssertNil(try r.option { try $0.string() })
+        XCTAssertEqual(try r.stringArray(), ["a", "b"])
+    }
+
+    func testTruncatedInputThrows() {
+        var r = PostcardReader(Data([0x05, 0x61]))
+        XCTAssertThrowsError(try r.string())
+    }
+}
+
+final class SourceFeaturesTests: XCTestCase {
+    func testParsesSettingsJSON() throws {
+        let json = """
+        [{"type":"group","title":"General","items":[
+            {"type":"switch","key":"hq","title":"High quality","default":true},
+            {"type":"select","key":"lang","title":"Language","values":["en","fr"],"titles":["English","French"],"default":"en"},
+            {"type":"stepper","key":"n","title":"Count","minimumValue":1,"maximumValue":5,"default":2},
+            {"type":"login","key":"acct","title":"Account"}
+        ]}]
+        """
+        let items = SettingItem.parse(try JSONSerialization.jsonObject(with: Data(json.utf8)))
+        XCTAssertEqual(items.count, 1)
+        guard case .group(_, let children) = items[0].kind else { return XCTFail("expected a group") }
+        XCTAssertEqual(children.count, 3, "unsupported login rows are skipped")
+        if case .toggle(let on) = children[0].kind { XCTAssertTrue(on) } else { XCTFail() }
+        XCTAssertEqual(children[1].key, "lang")
+    }
+
+    func testParsesFiltersJSON() throws {
+        let json = """
+        [{"type":"sort","title":"Sort","options":["Latest","Popular"],"default":{"index":1,"ascending":false}},
+         {"type":"multi-select","id":"genres","title":"Genres","options":["A","B"],"ids":["a","b"],"defaultIncluded":["a"]},
+         {"type":"note","text":"hello"}]
+        """
+        let filters = SourceFilter.parse(try JSONSerialization.jsonObject(with: Data(json.utf8)))
+        XCTAssertEqual(filters.count, 3)
+        XCTAssertEqual(filters[0].defaultValue, .sort(index: 1, ascending: false))
+        XCTAssertEqual(filters[1].defaultValue, .multi(included: ["a"], excluded: []))
+        XCTAssertNil(filters[2].defaultValue)
+    }
+
+    func testSelectionUsesDefaultsUntilTouched() {
+        let sort = SourceFilter(id: "s", title: "Sort",
+                                kind: .sort(canAscend: true, options: ["A", "B"], defaultIndex: 0, defaultAscending: false))
+        var selection = FilterSelection()
+        XCTAssertEqual(selection.effective(for: [sort]).first?.value, .sort(index: 0, ascending: false))
+        selection.set("s", .sort(index: 1, ascending: true))
+        XCTAssertEqual(selection.effective(for: [sort]).first?.value, .sort(index: 1, ascending: true))
+        selection.set("s", .text(""))
+        XCTAssertTrue(selection.isEmpty, "empty values clear the entry")
+    }
+}
+
+final class RateLimiterTests: XCTestCase {
+    func testRetryAfterSeconds() {
+        XCTAssertEqual(RateLimiter.retryAfter(["Retry-After": "7"]), 7)
+        XCTAssertEqual(RateLimiter.retryAfter(["retry-after": " 3 "]), 3)
+        XCTAssertNil(RateLimiter.retryAfter([:]))
+        XCTAssertNil(RateLimiter.retryAfter(["Retry-After": "soon"]))
+    }
+
+    func testModesAreOrderedByStrictness() {
+        XCTAssertLessThan(RateLimiter.Mode.gentle.perSecond, RateLimiter.Mode.normal.perSecond)
+        XCTAssertLessThan(RateLimiter.Mode.normal.perSecond, RateLimiter.Mode.off.perSecond)
+    }
+}
+
+final class LocalSourceTests: XCTestCase {
+    func testParsesVolumeAndChapter() {
+        let a = LocalSource.parseNumbers("Series v02 c015")
+        XCTAssertEqual(a.volume, 2)
+        XCTAssertEqual(a.chapter, 15)
+        XCTAssertEqual(LocalSource.parseNumbers("Chapter 12.5").chapter, 12.5)
+        XCTAssertEqual(LocalSource.parseNumbers("Berserk 7").chapter, 7)
+    }
+
+    func testGuessesSeriesName() {
+        XCTAssertEqual(LocalSource.guessSeriesName("One Piece v12 (Digital)"), "One Piece")
+        XCTAssertEqual(LocalSource.guessSeriesName("Some_Series_Vol.3"), "Some Series")
+    }
+}

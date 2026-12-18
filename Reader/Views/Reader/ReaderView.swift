@@ -267,6 +267,17 @@ struct ReaderView: View {
     }
 
     private func loadChapter() async {
+        // A downloaded chapter opens instantly and needs neither the network nor the source.
+        if let local = DownloadManager.shared.localPages(mangaKey: session.manga.key, chapterId: chapter.id) {
+            error = nil
+            headers = [:]
+            pages = local
+            let start = min(pendingStart, max(local.count - 1, 0))
+            current = start
+            loading = false
+            saveProgress(start)
+            return
+        }
         guard let source else {
             error = "Source not installed."
             loading = false
@@ -320,6 +331,14 @@ struct ReaderView: View {
             let entries = FetchDescriptor<LibraryEntry>(predicate: #Predicate { $0.key == mangaKey })
             if let entry = try? context.fetch(entries).first {
                 entry.unreadCount = max(0, entry.unreadCount - 1)
+            }
+            if UserDefaults.standard.bool(forKey: "downloads.deleteAfterRead") {
+                let id = "\(session.manga.key)|\(chapter.id)"
+                // Keep it until the reader moves on, so the open chapter isn't pulled from under it.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(30))
+                    DownloadManager.shared.delete(id)
+                }
             }
         }
         let mangaKey = session.manga.key

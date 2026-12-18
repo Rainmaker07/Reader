@@ -4,40 +4,97 @@ import Foundation
 final class AidokuSource: MangaSource, @unchecked Sendable {
     let info: SourceInfo
     private let runtime: AidokuRuntime
-    private let listings: [String]
+    let settings: SourceSettings?
+    private let listingNames: [String]
+    private let staticFilters: [SourceFilter]
+    private let rawFilters: [String: [String: Any]]
 
     /// Aidoku filter kinds (legacy ABI).
-    private enum FilterKind: Int64 { case title = 7, author = 8 }
+    private enum FilterKind: Int64 { case text = 2, check = 3, select = 4, sort = 5, title = 7, author = 8, genre = 9 }
 
-    init(info: SourceInfo, wasm: [UInt8], sourceJSON: [String: Any], settingsJSON: Any?) throws {
+    init(info: SourceInfo, wasm: [UInt8], sourceJSON: [String: Any], settingsJSON: Any?, filtersJSON: Any? = nil) throws {
         self.info = info
         AidokuSettings.registerLegacy(sourceId: info.id, sourceJSON: sourceJSON, settingsJSON: settingsJSON)
         runtime = try AidokuRuntime(sourceId: info.id, wasm: wasm)
-        listings = (sourceJSON["listings"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        listingNames = (sourceJSON["listings"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        var raw: [String: [String: Any]] = [:]
+        staticFilters = SourceFilter.parseLegacy(filtersJSON, raw: &raw)
+        rawFilters = raw
+        let items = AidokuSettings.legacyItems(sourceJSON: sourceJSON, settingsJSON: settingsJSON)
+        settings = items.isEmpty ? nil : SourceSettings(items: items, store: AidokuLegacyStore(sourceId: info.id))
         let exports = runtime.exports
         guard exports.contains("get_manga_list") || exports.contains("get_manga_details") else {
             throw SourceError("Not a legacy Aidoku source")
         }
     }
 
-    func search(query: String, page: Int, next: String?) async throws -> SearchResults {
-        let listing = listings.first
+    func listings() async -> [SourceListing] {
+        listingNames.map { SourceListing(id: $0, name: $0) }
+    }
+
+    func listing(_ listing: SourceListing, page: Int) async throws -> SearchResults {
+        let name = listing.name
         let result = try await runtime.run { rt -> AidokuRuntime.Value? in
-            if query.isEmpty, let listing, rt.exports.contains("get_manga_listing") {
-                let rid = rt.store(.object(["name": .string(listing), "flags": .int(0)]))
-                return try rt.call("get_manga_listing", [rid, Int32(page)])
-            }
-            var filters: [AidokuRuntime.Value] = []
-            if !query.isEmpty {
-                filters.append(.object(["type": .int(FilterKind.title.rawValue), "name": .string("Title"), "value": .string(query)]))
-            }
-            let rid = rt.store(.array(filters))
+            let rid = rt.store(.object(["name": .string(name), "flags": .int(0)]))
+            return try rt.call("get_manga_listing", [rid, Int32(page)])
+        }
+        return try searchResults(result)
+    }
+
+    func filters() async -> [SourceFilter] { staticFilters }
+
+    func search(query: String, page: Int, next: String?) async throws -> SearchResults {
+        try await search(query: query, page: page, next: next, filters: FilterSelection())
+    }
+
+    func search(query: String, page: Int, next: String?, filters: FilterSelection) async throws -> SearchResults {
+        if query.isEmpty, filters.isEmpty, runtime.exports.contains("get_manga_listing"), let first = listingNames.first {
+            return try await listing(SourceListing(id: first, name: first), page: page)
+        }
+        var encoded: [AidokuRuntime.Value] = []
+        if !query.isEmpty {
+            encoded.append(.object(["type": .int(FilterKind.title.rawValue), "name": .string("Title"), "value": .string(query)]))
+        }
+        for (filter, value) in filters.effective(for: staticFilters) {
+            if let object = legacyObject(filter, value) { encoded.append(object) }
+        }
+        let list = encoded
+        let result = try await runtime.run { rt -> AidokuRuntime.Value? in
+            let rid = rt.store(.array(list))
             return try rt.call("get_manga_list", [rid, Int32(page)])
         }
+        return try searchResults(result)
+    }
+
+    private func searchResults(_ result: AidokuRuntime.Value?) throws -> SearchResults {
         guard let result else { throw SourceError("Source returned no results") }
         let items = (result["manga"]?.array ?? result.array ?? []).compactMap(manga(from:))
-        let hasMore = result["hasMore"]?.bool ?? false
-        return SearchResults(items: items, hasMore: hasMore, next: nil)
+        return SearchResults(items: items, hasMore: result["hasMore"]?.bool ?? false, next: nil)
+    }
+
+    /// The `{ type, name, value, … }` object a legacy source reads for one filter.
+    private func legacyObject(_ filter: SourceFilter, _ value: FilterValue) -> AidokuRuntime.Value? {
+        let raw = rawFilters[filter.id] ?? [:]
+        let parts = (filter.id.split(separator: "/").last ?? "").split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        let typeName = parts.count > 1 ? String(parts[1]) : ""
+        let name = raw["name"] as? String ?? (parts.count > 2 ? String(parts[2]) : "")
+        var fields: [String: AidokuRuntime.Value] = ["name": .string(name)]
+        if let id = raw["id"] { fields["id"] = .string("\(id)") }
+        switch (typeName, value) {
+        case ("title", .text(let text)): fields["type"] = .int(FilterKind.title.rawValue); fields["value"] = .string(text)
+        case ("author", .text(let text)): fields["type"] = .int(FilterKind.author.rawValue); fields["value"] = .string(text)
+        case ("text", .text(let text)): fields["type"] = .int(FilterKind.text.rawValue); fields["value"] = .string(text)
+        case ("check", .check(let state)): fields["type"] = .int(FilterKind.check.rawValue); fields["value"] = .bool(state == 1)
+        case ("genre", .check(let state)): fields["type"] = .int(FilterKind.genre.rawValue); fields["value"] = .bool(state == 1)
+        case ("select", .select(let index)):
+            fields["type"] = .int(FilterKind.select.rawValue)
+            fields["value"] = .int(Int64(index) ?? 0)
+        case ("sort", .sort(let index, let ascending)):
+            fields["type"] = .int(FilterKind.sort.rawValue)
+            fields["value"] = .object(["index": .int(Int64(index)), "ascending": .bool(ascending)])
+        default: return nil
+        }
+        return .object(fields)
     }
 
     func mangaDetails(_ manga: Manga) async throws -> Manga {

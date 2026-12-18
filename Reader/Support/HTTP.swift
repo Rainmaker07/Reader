@@ -36,16 +36,45 @@ enum HTTP {
         }
     }
 
-    /// Sends a request. If Cloudflare answers with a challenge, the user is shown a web view to pass it
-    /// and the request is sent once more with the new clearance cookie.
-    static func send(_ request: URLRequest) async throws -> Response {
+    /// Sends a request, politely. Requests wait their turn per host (see `RateLimiter`), a `429` answer pauses
+    /// the host and retries, and a Cloudflare challenge opens a web view whose result is used for one more try.
+    /// `minInterval` is the pace a source asked for.
+    static func send(_ request: URLRequest, minInterval: TimeInterval? = nil) async throws -> Response {
         var request = request
         let interactive = request.value(forHTTPHeaderField: noChallengeHeader) == nil
         request.setValue(nil, forHTTPHeaderField: noChallengeHeader)
-        let response = try await perform(request)
+
+        var response = try await throttled(request, minInterval: minInterval)
+        var attempt = 0
+        while attempt < 2, isRateLimited(response) {
+            let wait = RateLimiter.retryAfter(response.headers) ?? Double(2 << attempt)
+            if let host = request.url?.host()?.lowercased() { await RateLimiter.shared.penalize(host, seconds: wait) }
+            try await Task.sleep(for: .seconds(min(max(wait, 1), 30)))
+            attempt += 1
+            response = try await throttled(request, minInterval: minInterval)
+        }
+
         guard interactive, Cloudflare.isChallenge(response), let url = request.url else { return response }
         guard await CloudflareSolver.shared.solve(url: url) else { return response }
-        return try await perform(request)
+        return try await throttled(request, minInterval: minInterval)
+    }
+
+    private static func isRateLimited(_ response: Response) -> Bool {
+        response.status == 429
+            || (response.status == 503 && RateLimiter.retryAfter(response.headers) != nil)
+    }
+
+    private static func throttled(_ request: URLRequest, minInterval: TimeInterval?) async throws -> Response {
+        guard let host = request.url?.host()?.lowercased() else { return try await perform(request) }
+        await RateLimiter.shared.acquire(host, minInterval: minInterval)
+        do {
+            let response = try await perform(request)
+            await RateLimiter.shared.release(host)
+            return response
+        } catch {
+            await RateLimiter.shared.release(host)
+            throw error
+        }
     }
 
     private static func perform(_ request: URLRequest) async throws -> Response {

@@ -3,11 +3,16 @@ import Foundation
 /// Adapts an Aidoku source built with the 2025 `aidoku-rs` API to `MangaSource`.
 final class AidokuNextSource: MangaSource, @unchecked Sendable {
     let info: SourceInfo
+    let settings: SourceSettings?
     private let runtime: AidokuNextRuntime
     private let staticListings: [AidokuNext.Listing]
+    private let staticFilters: [SourceFilter]
     private let customImages: Bool
+    private let lock = NSLock()
+    private var cachedListings: [SourceListing]?
+    private var cachedFilters: [SourceFilter]?
 
-    init(info: SourceInfo, wasm: [UInt8], sourceJSON: [String: Any], settingsJSON: Any?) throws {
+    init(info: SourceInfo, wasm: [UInt8], sourceJSON: [String: Any], settingsJSON: Any?, filtersJSON: Any? = nil) throws {
         self.info = info
         AidokuSettings.registerNext(sourceId: info.id, sourceJSON: sourceJSON, settingsJSON: settingsJSON)
         runtime = try AidokuNextRuntime(sourceId: info.id, wasm: wasm)
@@ -16,34 +21,126 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
             let kind: UInt32 = (item["kind"] as? Int) == 1 || (item["kind"] as? String)?.lowercased() == "list" ? 1 : 0
             return AidokuNext.Listing(id: item["id"] as? String ?? name, name: name, kind: kind)
         }
+        staticFilters = SourceFilter.parse(filtersJSON)
         let exports = runtime.exports
         customImages = exports.contains("get_image_request") || exports.contains("process_page_image")
         guard exports.contains("get_search_manga_list") || exports.contains("get_manga_update") else {
             throw SourceError("Unsupported Aidoku source format")
         }
-    }
-
-    // MARK: Listing & search
-
-    func search(query: String, page: Int, next: String?) async throws -> SearchResults {
-        let exports = runtime.exports
-        let staticListings = staticListings
-        let data = try await runtime.run { rt -> Data in
-            if query.isEmpty, exports.contains("get_manga_list") {
-                var listings = staticListings
-                if listings.isEmpty, exports.contains("get_listings"),
-                   let raw = try? rt.callForResult("get_listings", []) {
-                    var r = PostcardReader(raw)
-                    listings = (try? r.seq { try AidokuNext.Listing.decode(&$0) }) ?? []
-                }
-                if let listing = listings.first {
-                    let rid = rt.store { listing.encode(&$0) }
+        let items = AidokuSettings.nextItems(sourceJSON: sourceJSON, settingsJSON: settingsJSON)
+        let runtime = self.runtime
+        settings = items.isEmpty ? nil : SourceSettings(items: items, store: AidokuNextStore(sourceId: info.id, notify: { name in
+            guard runtime.exports.contains("handle_notification") else { return }
+            Task {
+                _ = try? await runtime.run { rt in
+                    let rid = rt.store { $0.string(name) }
                     defer { rt.destroy(rid) }
-                    return try rt.callForResult("get_manga_list", [rid, Int32(page)])
+                    _ = try rt.engine.call("handle_notification", [.i32(rid)])
                 }
             }
+        }))
+    }
+
+    var supportsHome: Bool { runtime.exports.contains("get_home") }
+
+    // MARK: Listings & filters
+
+    func listings() async -> [SourceListing] {
+        if let cached = lock.withLock({ cachedListings }) { return cached }
+        let exports = runtime.exports
+        var list = staticListings
+        if list.isEmpty, exports.contains("get_listings") {
+            let dynamic = try? await runtime.run { rt -> [AidokuNext.Listing] in
+                let raw = try rt.callForResult("get_listings", [])
+                var r = PostcardReader(raw)
+                return try r.seq { try AidokuNext.Listing.decode(&$0) }
+            }
+            list = dynamic ?? []
+        }
+        let mapped = list.map { SourceListing(id: $0.id, name: $0.name, isList: $0.kind == 1) }
+        lock.withLock { cachedListings = mapped }
+        return mapped
+    }
+
+    func listing(_ listing: SourceListing, page: Int) async throws -> SearchResults {
+        let encoded = AidokuNext.Listing(id: listing.id, name: listing.name, kind: listing.isList ? 1 : 0)
+        let data = try await runtime.run { rt -> Data in
+            let rid = rt.store { encoded.encode(&$0) }
+            defer { rt.destroy(rid) }
+            return try rt.callForResult("get_manga_list", [rid, Int32(page)])
+        }
+        var reader = PostcardReader(data)
+        let result = try AidokuNext.MangaPageResult.decode(&reader)
+        return SearchResults(items: result.entries.map(map), hasMore: result.hasNextPage, next: nil)
+    }
+
+    func filters() async -> [SourceFilter] {
+        if let cached = lock.withLock({ cachedFilters }) { return cached }
+        var all = staticFilters
+        if runtime.exports.contains("get_filters") {
+            let dynamic = try? await runtime.run { rt -> [SourceFilter] in
+                let raw = try rt.callForResult("get_filters", [])
+                var r = PostcardReader(raw)
+                return try r.seq { try AidokuNext.decodeFilter(&$0) }
+            }
+            all += dynamic ?? []
+        }
+        lock.withLock { cachedFilters = all }
+        return all
+    }
+
+    // MARK: Home
+
+    func home() async throws -> SourceHome? {
+        guard runtime.exports.contains("get_home") else { return nil }
+        let mapping = AidokuNext.HomeMapping(manga: { [self] in map($0) }, chapter: { Self.mapChapter($0) })
+        let (final, partials) = try await runtime.run { rt -> (Data, [Data]) in
+            rt.partials = []
+            defer { rt.partials = [] }
+            let data = try rt.callForResult("get_home", [])
+            return (data, rt.partials)
+        }
+        // Sources may send the layout first and then fill each row as it loads; the returned layout wins when present.
+        var slots: [HomeComponent] = []
+        for data in partials {
+            switch AidokuNext.decodeHomePartial(data, mapping) {
+            case .layout(let layout)?: slots = layout
+            case .component(let component)?:
+                if let index = slots.firstIndex(where: { $0.isPlaceholder && $0.title == component.title })
+                    ?? slots.firstIndex(where: { $0.isPlaceholder }) {
+                    slots[index] = component
+                } else {
+                    slots.append(component)
+                }
+            case nil: break
+            }
+        }
+        var reader = PostcardReader(final)
+        if let components = try? AidokuNext.decodeHomeLayout(&reader, mapping), components.contains(where: { !$0.isPlaceholder }) {
+            slots = components
+        }
+        var components = slots.filter { !$0.isPlaceholder }
+        for index in components.indices { components[index].id = index }
+        return SourceHome(components: components)
+    }
+
+    // MARK: Search
+
+    func search(query: String, page: Int, next: String?) async throws -> SearchResults {
+        try await search(query: query, page: page, next: next, filters: FilterSelection())
+    }
+
+    func search(query: String, page: Int, next: String?, filters: FilterSelection) async throws -> SearchResults {
+        let exports = runtime.exports
+        // No query and no filters: show the first listing, as the Aidoku app does.
+        if query.isEmpty, filters.isEmpty, exports.contains("get_manga_list"), let first = await listings().first {
+            return try await listing(first, page: page)
+        }
+        let values = filters.effective(for: await self.filters())
+        let encodedValues = AidokuNext.encodeFilterValues(values)
+        let data = try await runtime.run { rt -> Data in
             let queryRid: Int32 = query.isEmpty ? -1 : rt.store(.buffer(Data(query.utf8)))
-            let filtersRid = rt.store { $0.varint(0) } // empty Vec<FilterValue>
+            let filtersRid = rt.store(.buffer(encodedValues))
             defer {
                 rt.destroy(queryRid)
                 rt.destroy(filtersRid)
@@ -66,18 +163,20 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
 
     func chapters(for manga: Manga) async throws -> [Chapter] {
         let updated = try await update(manga, details: false, chapters: true)
-        return (updated.chapters ?? []).map { c in
-            Chapter(
-                id: c.key,
-                title: c.title?.nilIfEmpty,
-                number: c.chapterNumber.map(Double.init),
-                volume: c.volumeNumber.map(Double.init),
-                date: c.dateUploaded.map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                scanlator: c.scanlators?.joined(separator: ", ").nilIfEmpty,
-                language: c.language,
-                url: c.url.flatMap(URL.init(string:)),
-                payload: c.locked ? "locked" : nil)
-        }
+        return (updated.chapters ?? []).map(Self.mapChapter)
+    }
+
+    static func mapChapter(_ c: AidokuNext.Chapter) -> AppChapter {
+        AppChapter(
+            id: c.key,
+            title: c.title?.nilIfEmpty,
+            number: c.chapterNumber.map(Double.init),
+            volume: c.volumeNumber.map(Double.init),
+            date: c.dateUploaded.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+            scanlator: c.scanlators?.joined(separator: ", ").nilIfEmpty,
+            language: c.language,
+            url: c.url.flatMap(URL.init(string:)),
+            payload: c.locked ? "locked" : nil)
     }
 
     private func update(_ manga: Manga, details: Bool, chapters: Bool) async throws -> AidokuNext.Manga {
@@ -155,7 +254,7 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
             }
             guard let requestRid, let request = rt.request(requestRid) else { return nil }
             defer { rt.destroy(requestRid) }
-            if request.response == nil { AidokuNextRuntime.perform([request]) }
+            if request.response == nil { AidokuNextRuntime.perform([request], minInterval: rt.rateInterval) }
             guard let response = request.response else { throw SourceError("Image request failed") }
             guard exports.contains("process_page_image"), let image = AidokuNextRuntime.cgImage(response.data) else {
                 return response.data

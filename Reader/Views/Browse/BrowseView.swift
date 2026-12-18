@@ -63,9 +63,13 @@ struct BrowseView: View {
     }
 }
 
-/// Browse and search a single source.
+/// Browse and search a single source: its home page, listings, search and filters.
 struct SourceView: View {
     let source: any MangaSource
+
+    private enum Mode: Hashable { case home, browse }
+
+    @State private var mode: Mode = .browse
     @State private var query = ""
     @State private var items: [Manga] = []
     @State private var page = 1
@@ -74,11 +78,95 @@ struct SourceView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var searchTask: Task<Void, Never>?
+    @State private var listings: [SourceListing] = []
+    @State private var listing: SourceListing?
+    @State private var filters: [SourceFilter] = []
+    @State private var selection = FilterSelection()
+    @State private var showFilters = false
+    @State private var generation = 0
 
     private let columns = [GridItem(.adaptive(minimum: 108, maximum: 180), spacing: 14)]
 
     var body: some View {
+        Group {
+            if mode == .home && source.supportsHome && query.isEmpty {
+                HomeView(source: source) { action in handle(action) }
+            } else {
+                grid
+            }
+        }
+        .navigationTitle(source.info.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(source.info.name)")
+        .toolbar {
+            if source.supportsHome {
+                ToolbarItem(placement: .principal) {
+                    Picker("View", selection: $mode) {
+                        Text("Home").tag(Mode.home)
+                        Text("Browse").tag(Mode.browse)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 180)
+                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !filters.isEmpty {
+                    Button("Filters", systemImage: selection.isEmpty
+                           ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill") {
+                        showFilters = true
+                    }
+                }
+                Menu("More", systemImage: "ellipsis") {
+                    if listings.count > 1 {
+                        Picker("List", selection: Binding(get: { listing }, set: { chooseListing($0) })) {
+                            ForEach(listings) { Text($0.name).tag(Optional($0)) }
+                        }
+                    }
+                    Button("Reload", systemImage: "arrow.clockwise") { reload() }
+                    NavigationLink {
+                        SourceSettingsView(source: source)
+                    } label: {
+                        Label("Source Settings", systemImage: "gearshape")
+                    }
+                    if let website = source.info.website {
+                        Button("Open Website", systemImage: "safari") { CloudflareSolver.shared.open(website) }
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showFilters) {
+            FiltersView(filters: filters, selection: $selection) {
+                mode = .browse
+                reload()
+            }
+        }
+        .onSubmit(of: .search) { reload() }
+        .onChange(of: query) { _, newValue in
+            if newValue.isEmpty { reload() }
+        }
+        .task {
+            guard generation == 0 else { return }
+            generation = 1
+            listings = await source.listings()
+            filters = await source.filters()
+            if source.supportsHome { mode = .home }
+            if listing == nil { listing = listings.first }
+            if mode == .browse && items.isEmpty { reload() }
+        }
+        .onChange(of: mode) { _, newValue in
+            if newValue == .browse && items.isEmpty && !loading { reload() }
+        }
+    }
+
+    private var grid: some View {
         ScrollView {
+            if let listing, query.isEmpty, listings.count > 1 {
+                HStack {
+                    Text(listing.name).font(.headline)
+                    Spacer()
+                }
+                .padding(.horizontal)
+            }
             LazyVGrid(columns: columns, spacing: 18) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, manga in
                     NavigationLink(value: manga) {
@@ -106,26 +194,28 @@ struct SourceView: View {
                 ContentUnavailableView.search(text: query)
             }
         }
-        .navigationTitle(source.info.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(source.info.name)")
-        .toolbar {
-            if let website = source.info.website {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu("More", systemImage: "ellipsis") {
-                        Button("Open Website", systemImage: "safari") {
-                            CloudflareSolver.shared.open(website)
-                        }
-                        Button("Reload", systemImage: "arrow.clockwise") { reload() }
-                    }
-                }
-            }
+    }
+
+    private func chooseListing(_ new: SourceListing?) {
+        listing = new
+        selection = FilterSelection()
+        query = ""
+        reload()
+    }
+
+    private func handle(_ action: HomeAction) {
+        switch action {
+        case .listing(let new):
+            query = ""
+            listing = new
+            mode = .browse
+            reload()
+        case .filters(let new):
+            query = ""
+            selection = new
+            mode = .browse
+            reload()
         }
-        .onSubmit(of: .search) { reload() }
-        .onChange(of: query) { _, newValue in
-            if newValue.isEmpty { reload() }
-        }
-        .task { if items.isEmpty { reload() } }
     }
 
     private func reload() {
@@ -141,10 +231,16 @@ struct SourceView: View {
     private func loadMore(force: Bool = false) {
         guard force || (!loading && hasMore) else { return }
         loading = true
-        let q = query, p = page, n = next
+        let q = query, p = page, n = next, sel = selection, list = listing
+        let useListing = q.isEmpty && sel.isEmpty && list != nil && listings.count > 1
         searchTask = Task {
             do {
-                let result = try await source.search(query: q, page: p, next: n)
+                let result: SearchResults
+                if useListing, let list {
+                    result = try await source.listing(list, page: p)
+                } else {
+                    result = try await source.search(query: q, page: p, next: n, filters: sel)
+                }
                 guard !Task.isCancelled else { return }
                 let known = Set(items.map(\.id))
                 items += result.items.filter { !known.contains($0.id) }
@@ -157,4 +253,10 @@ struct SourceView: View {
             loading = false
         }
     }
+}
+
+/// What a home-page tap asks the source screen to do (manga links navigate by themselves).
+enum HomeAction {
+    case listing(SourceListing)
+    case filters(FilterSelection)
 }

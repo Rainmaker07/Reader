@@ -22,35 +22,11 @@ actor ImageLoader {
 
         let task = Task<UIImage, Error> {
             switch page {
-            case .remote(let url, let pageHeaders):
-                var request = URLRequest(url: url)
-                headers.merging(pageHeaders) { $1 }.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-                let response = try await HTTP.send(request)
-                guard (200..<400).contains(response.status) else { throw SourceError("Image HTTP \(response.status)") }
-                let data = response.data
+            case .remote, .sourceImage, .remoteArchiveEntry:
+                let data = try await self.fetchData(page, headers: headers)
                 return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
             case .archiveEntry(let archiveURL, let path):
                 let archive = try self.archive(at: archiveURL)
-                guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
-                let data = try archive.extract(entry)
-                return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
-            case .sourceImage(let url, let sourceId, let context):
-                let source = await MainActor.run { SourceManager.shared.source(id: sourceId) }
-                var data = try await source?.loadImage(url: url, context: context)
-                if data == nil {
-                    var request = URLRequest(url: url)
-                    let extra = await source?.imageHeaders(for: url) ?? [:]
-                    headers.merging(extra) { $1 }.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-                    data = try await HTTP.send(request).data
-                }
-                guard let data else { throw SourceError("Image unavailable") }
-                return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
-            case .remoteArchiveEntry(let url, let path):
-                let local = URL.cachesDirectory.appending(path: "archive-\(abs(url.absoluteString.hashValue)).zip")
-                if !FileManager.default.fileExists(atPath: local.path(percentEncoded: false)) {
-                    try await HTTP.send(URLRequest(url: url)).data.write(to: local)
-                }
-                let archive = try self.archive(at: local)
                 guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
                 let data = try archive.extract(entry)
                 return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
@@ -63,6 +39,49 @@ actor ImageLoader {
         let image = try await task.value
         cache.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4))
         return image
+    }
+
+    /// The original bytes of a page, before decoding. Used for display and for saving downloads.
+    func fetchData(_ page: Page, headers: [String: String] = [:]) async throws -> Data {
+        switch page {
+        case .remote(let url, let pageHeaders):
+            var request = URLRequest(url: url)
+            headers.merging(pageHeaders) { $1 }.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+            let response = try await HTTP.send(request)
+            guard (200..<400).contains(response.status) else { throw SourceError("Image HTTP \(response.status)") }
+            return response.data
+        case .sourceImage(let url, let sourceId, let context):
+            let source = await MainActor.run { SourceManager.shared.source(id: sourceId) }
+            var data = try await source?.loadImage(url: url, context: context)
+            if data == nil {
+                var request = URLRequest(url: url)
+                let extra = await source?.imageHeaders(for: url) ?? [:]
+                headers.merging(extra) { $1 }.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+                let response = try await HTTP.send(request)
+                guard (200..<400).contains(response.status) else { throw SourceError("Image HTTP \(response.status)") }
+                data = response.data
+            }
+            guard let data else { throw SourceError("Image unavailable") }
+            return data
+        case .remoteArchiveEntry(let url, let path):
+            let local = URL.cachesDirectory.appending(path: "archive-\(abs(url.absoluteString.hashValue)).zip")
+            if !FileManager.default.fileExists(atPath: local.path(percentEncoded: false)) {
+                try await HTTP.send(URLRequest(url: url)).data.write(to: local)
+            }
+            let archive = try self.archive(at: local)
+            guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
+            return try archive.extract(entry)
+        case .data(let data):
+            return data
+        case .file(let url):
+            return try Data(contentsOf: url)
+        case .archiveEntry(let archiveURL, let path):
+            let archive = try self.archive(at: archiveURL)
+            guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
+            return try archive.extract(entry)
+        case .pdf, .text:
+            throw SourceError("This page can't be saved as an image")
+        }
     }
 
     private func archive(at url: URL) throws -> ZipArchive {

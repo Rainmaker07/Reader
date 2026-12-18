@@ -117,16 +117,18 @@ final class SourceManager {
             }
             let settings = (try? Data(contentsOf: dir.appending(path: "settings.json")))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) }
-            let box = SendableBox((json, settings))
+            let filters = (try? Data(contentsOf: dir.appending(path: "filters.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) }
+            let box = SendableBox((json, settings, filters))
             let wasmInfo = info
             return try await Task.detached { () throws -> any MangaSource in
                 // 2025 sources export `start`/`free_result` and `get_search_manga_list`;
                 // legacy ones export `get_manga_list(filters, page)` and `get_manga_details`.
                 let exports = try WasmBinary(wasm).exports
                 if exports["get_search_manga_list"] != nil || exports["free_result"] != nil {
-                    return try AidokuNextSource(info: wasmInfo, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1)
+                    return try AidokuNextSource(info: wasmInfo, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1, filtersJSON: box.value.2)
                 }
-                return try AidokuSource(info: wasmInfo, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1)
+                return try AidokuSource(info: wasmInfo, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1, filtersJSON: box.value.2)
             }.value
         case .builtin:
             throw SourceError("Built-in sources are not installable")

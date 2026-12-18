@@ -37,11 +37,34 @@ protocol MangaSource: AnyObject, Sendable {
     func imageHeaders(for url: URL) async -> [String: String]
     /// Lets a source fetch and post-process a page image itself. `nil` means "use a plain request".
     func loadImage(url: URL, context: [String: String]?) async throws -> Data?
+
+    /// Named lists such as "Latest" or "Popular". Empty when the source only has search.
+    func listings() async -> [SourceListing]
+    func listing(_ listing: SourceListing, page: Int) async throws -> SearchResults
+    /// Filters offered next to search.
+    func filters() async -> [SourceFilter]
+    func search(query: String, page: Int, next: String?, filters: FilterSelection) async throws -> SearchResults
+    /// A landing page made of rows of titles. `nil` when the source has none.
+    func home() async throws -> SourceHome?
+    /// Preferences the source declares.
+    var settings: SourceSettings? { get }
+    var supportsHome: Bool { get }
 }
 
 extension MangaSource {
     func imageHeaders(for url: URL) async -> [String: String] { [:] }
     func loadImage(url: URL, context: [String: String]?) async throws -> Data? { nil }
+    func listings() async -> [SourceListing] { [] }
+    func listing(_ listing: SourceListing, page: Int) async throws -> SearchResults {
+        throw SourceError("This source has no listings")
+    }
+    func filters() async -> [SourceFilter] { [] }
+    func search(query: String, page: Int, next: String?, filters: FilterSelection) async throws -> SearchResults {
+        try await search(query: query, page: page, next: next)
+    }
+    func home() async throws -> SourceHome? { nil }
+    var settings: SourceSettings? { nil }
+    var supportsHome: Bool { false }
 }
 
 struct SourceError: LocalizedError {

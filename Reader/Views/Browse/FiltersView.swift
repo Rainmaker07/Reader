@@ -1,0 +1,208 @@
+import SwiftUI
+
+/// The filter sheet shown next to a source's search.
+struct FiltersView: View {
+    let filters: [SourceFilter]
+    @Binding var selection: FilterSelection
+    var onApply: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ForEach(filters) { filter in
+                    if case .group(let children) = filter.kind {
+                        Section(filter.title ?? "") {
+                            ForEach(children) { FilterRow(filter: $0, selection: $selection) }
+                        }
+                    } else {
+                        FilterRow(filter: filter, selection: $selection)
+                    }
+                }
+            }
+            .navigationTitle("Filters")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset") { selection = FilterSelection() }.disabled(selection.isEmpty)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        dismiss()
+                        onApply()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct FilterRow: View {
+    let filter: SourceFilter
+    @Binding var selection: FilterSelection
+
+    private func optionValue(_ index: Int, ids: [String]?, options: [String]) -> String {
+        ids?[safe: index] ?? options[safe: index] ?? "\(index)"
+    }
+
+    var body: some View {
+        switch filter.kind {
+        case .text(let placeholder):
+            TextField(filter.title ?? placeholder ?? "Text", text: Binding(
+                get: { if case .text(let s)? = selection.values[filter.id] { s } else { "" } },
+                set: { selection.set(filter.id, .text($0)) }))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+        case .sort(let canAscend, let options, let defaultIndex, let defaultAscending):
+            let current: (Int, Bool) = {
+                if case .sort(let i, let a)? = selection.values[filter.id] { return (i, a) }
+                return (defaultIndex ?? 0, defaultAscending)
+            }()
+            Picker(filter.title ?? "Sort", selection: Binding(
+                get: { current.0 },
+                set: { selection.set(filter.id, .sort(index: $0, ascending: current.1)) })) {
+                ForEach(Array(options.enumerated()), id: \.offset) { Text($1).tag($0) }
+            }
+            if canAscend {
+                Toggle("Ascending", isOn: Binding(
+                    get: { current.1 },
+                    set: { selection.set(filter.id, .sort(index: current.0, ascending: $0)) }))
+            }
+
+        case .check(let name, let canExclude, let defaultValue):
+            let state: Int? = {
+                if case .check(let v)? = selection.values[filter.id] { return v }
+                return defaultValue.map { $0 ? 1 : 0 }
+            }()
+            if canExclude {
+                Button {
+                    // none → included → excluded → none
+                    let next: Int? = state == nil ? 1 : (state == 1 ? 0 : nil)
+                    selection.set(filter.id, next.map { .check($0) })
+                    if next == nil { selection.values[filter.id] = nil }
+                } label: {
+                    HStack {
+                        Text(name ?? filter.title ?? "").foregroundStyle(.primary)
+                        Spacer()
+                        switch state {
+                        case 1: Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
+                        case 0: Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                        default: Image(systemName: "circle").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else {
+                Toggle(name ?? filter.title ?? "", isOn: Binding(
+                    get: { state == 1 },
+                    set: { selection.set(filter.id, .check($0 ? 1 : 0)) }))
+            }
+
+        case .select(_, _, let options, let ids, let defaultValue):
+            let values = options.indices.map { optionValue($0, ids: ids, options: options) }
+            Picker(filter.title ?? "", selection: Binding(
+                get: {
+                    if case .select(let s)? = selection.values[filter.id] { return s }
+                    return defaultValue ?? values.first ?? ""
+                },
+                set: { selection.set(filter.id, .select($0)) })) {
+                ForEach(Array(options.enumerated()), id: \.offset) { Text($1).tag(values[$0]) }
+            }
+
+        case .multiSelect(_, let canExclude, _, let options, let ids, let defIn, let defEx):
+            NavigationLink {
+                MultiFilterList(filter: filter, canExclude: canExclude, options: options, ids: ids,
+                                defaults: (defIn, defEx), selection: $selection)
+            } label: {
+                LabeledContent(filter.title ?? "") {
+                    let n = count(defIn, defEx)
+                    Text(n == 0 ? "Any" : "\(n) selected").foregroundStyle(.secondary)
+                }
+            }
+
+        case .note(let text):
+            Text(text).font(.footnote).foregroundStyle(.secondary)
+
+        case .range(let lower, let upper, let decimal):
+            let current: (Float?, Float?) = {
+                if case .range(let f, let t)? = selection.values[filter.id] { return (f, t) }
+                return (nil, nil)
+            }()
+            VStack(alignment: .leading) {
+                if let title = filter.title { Text(title) }
+                HStack {
+                    TextField("From", text: rangeText(current.0, update: { selection.set(filter.id, .range(from: $0, to: current.1)) }))
+                    Text("–")
+                    TextField("To", text: rangeText(current.1, update: { selection.set(filter.id, .range(from: current.0, to: $0)) }))
+                }
+                .keyboardType(decimal ? .decimalPad : .numberPad)
+                .textFieldStyle(.roundedBorder)
+                if lower != nil || upper != nil {
+                    Text("Between \(lower.map { "\($0)" } ?? "any") and \(upper.map { "\($0)" } ?? "any")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+        case .group(let children):
+            ForEach(children) { FilterRow(filter: $0, selection: $selection) }
+        }
+    }
+
+    private func count(_ defIn: [String], _ defEx: [String]) -> Int {
+        if case .multi(let i, let e)? = selection.values[filter.id] { return i.count + e.count }
+        return defIn.count + defEx.count
+    }
+
+    private func rangeText(_ value: Float?, update: @escaping (Float?) -> Void) -> Binding<String> {
+        Binding(get: { value.map { "\($0)" } ?? "" },
+                set: { update(Float($0)) })
+    }
+}
+
+private struct MultiFilterList: View {
+    let filter: SourceFilter
+    let canExclude: Bool
+    let options: [String]
+    let ids: [String]?
+    let defaults: ([String], [String])
+    @Binding var selection: FilterSelection
+
+    private var current: (included: [String], excluded: [String]) {
+        if case .multi(let i, let e)? = selection.values[filter.id] { return (i, e) }
+        return defaults
+    }
+
+    var body: some View {
+        List {
+            ForEach(Array(options.enumerated()), id: \.offset) { index, name in
+                let value = ids?[safe: index] ?? name
+                Button {
+                    var (included, excluded) = current
+                    if included.contains(value) {
+                        included.removeAll { $0 == value }
+                        if canExclude { excluded.append(value) }
+                    } else if excluded.contains(value) {
+                        excluded.removeAll { $0 == value }
+                    } else {
+                        included.append(value)
+                    }
+                    selection.set(filter.id, .multi(included: included, excluded: excluded))
+                    if included.isEmpty && excluded.isEmpty { selection.values[filter.id] = nil }
+                } label: {
+                    HStack {
+                        Text(name).foregroundStyle(.primary)
+                        Spacer()
+                        if current.included.contains(value) {
+                            Image(systemName: "checkmark").foregroundStyle(.tint)
+                        } else if current.excluded.contains(value) {
+                            Image(systemName: "xmark").foregroundStyle(.red)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(filter.title ?? "Filter")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}

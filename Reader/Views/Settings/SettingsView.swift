@@ -1,4 +1,6 @@
+import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @AppStorage("reader.mode") private var readerMode: ReadingMode = .rightToLeft
@@ -7,6 +9,15 @@ struct SettingsView: View {
     @AppStorage("content.showAdult") private var showAdult = false
     @AppStorage("mangadex.language") private var mangadexLanguage = "en"
     @AppStorage("library.autoAddLocal") private var autoAddLocal = true
+    @AppStorage("library.autoRefresh") private var autoRefresh = true
+    @AppStorage(LibraryUpdater.notifyKey) private var notifyUpdates = false
+    @AppStorage("network.rateLimit") private var rateMode: RateLimiter.Mode = .normal
+    @Environment(\.modelContext) private var context
+    @Environment(SourceManager.self) private var manager
+    @State private var backupDocument: BackupDocument?
+    @State private var exportingBackup = false
+    @State private var importingBackup = false
+    @State private var backupMessage: String?
     @State private var cacheCleared = false
     @State private var cookiesCleared = false
 
@@ -30,6 +41,46 @@ struct SettingsView: View {
                 Text("Local Library")
             } footer: {
                 Text("Put one folder per series in the Reader folder. CBZ, ZIP, PDF and folders of images are supported.")
+            }
+
+            Section {
+                Toggle("Check for Updates Automatically", isOn: $autoRefresh)
+                Toggle("Notify About New Chapters", isOn: Binding(
+                    get: { notifyUpdates },
+                    set: { on in
+                        notifyUpdates = on
+                        if on { Task { if await LibraryUpdater.requestNotificationPermission() == false { notifyUpdates = false } } }
+                    }))
+                NavigationLink { DownloadsView() } label: { Label("Downloads", systemImage: "arrow.down.circle") }
+            } header: {
+                Text("Library & Downloads")
+            } footer: {
+                Text("Update checks run when you open the app and now and then in the background, as iOS allows.")
+            }
+
+            Section {
+                Picker("Request Limit", selection: $rateMode) {
+                    ForEach(RateLimiter.Mode.allCases) { Text($0.label).tag($0) }
+                }
+            } header: {
+                Text("Network")
+            } footer: {
+                Text(rateMode.detail + " Reader also slows down by itself when a site answers \"too many requests\".")
+            }
+
+            Section {
+                Button("Back Up Library…", systemImage: "square.and.arrow.up") {
+                    do {
+                        backupDocument = BackupDocument(data: try BackupManager.make(context: context, manager: manager))
+                        exportingBackup = true
+                    } catch { backupMessage = error.localizedDescription }
+                }
+                Button("Restore from Backup…", systemImage: "square.and.arrow.down") { importingBackup = true }
+                if let backupMessage { Text(backupMessage).font(.footnote).foregroundStyle(.secondary) }
+            } header: {
+                Text("Backup")
+            } footer: {
+                Text("A backup holds your library, shelves, reading progress and the repositories and extensions you installed. Downloaded chapters are not included.")
             }
 
             Section("MangaDex") {
@@ -65,6 +116,7 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink("Privacy & Legal") { LegalView() }
                 LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1")
                 LabeledContent("Extension Runtimes", value: "JavaScriptCore · WebAssembly")
             } header: {
@@ -74,5 +126,25 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .mangaNavigation()
+        .fileExporter(isPresented: $exportingBackup, document: backupDocument, contentType: .json,
+                      defaultFilename: "Reader Backup") { result in
+            if case .failure(let error) = result { backupMessage = error.localizedDescription }
+            else { backupMessage = "Backup saved." }
+        }
+        .fileImporter(isPresented: $importingBackup, allowedContentTypes: [.json]) { result in
+            Task {
+                do {
+                    let url = try result.get()
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let data = try Data(contentsOf: url)
+                    let r = try await BackupManager.restore(data, context: context, manager: manager)
+                    var text = "Restored \(r.entries) titles, \(r.progress) progress records, \(r.categories) shelves."
+                    if !r.failures.isEmpty { text += " \(r.failures.count) items failed." }
+                    backupMessage = text
+                } catch { backupMessage = error.localizedDescription }
+            }
+        }
     }
 }
