@@ -263,9 +263,30 @@ final class SourceManager {
         if ext.downloadURL.isFileURL {
             payload = try Data(contentsOf: ext.downloadURL)
         } else {
-            let response = try await HTTP.send(URLRequest(url: ext.downloadURL))
-            guard (200..<300).contains(response.status) else { throw SourceError("Download failed (HTTP \(response.status))") }
-            payload = response.data
+            // Paperback repositories differ in layout, so try the usual places for the bundle.
+            var candidates = [ext.downloadURL]
+            if ext.kind == .paperback {
+                let id = ext.sourceId
+                let base = ext.repository
+                candidates += [
+                    base.appending(path: "bundles").appending(path: id).appending(path: "index.js"),
+                    base.appending(path: "sources").appending(path: id).appending(path: "index.js"),
+                    base.appending(path: id + ".js"),
+                    base.appending(path: id).appending(path: id + ".js"),
+                ]
+            }
+            var found: Data?
+            var failure = "Download failed"
+            for url in candidates {
+                guard let response = try? await HTTP.send(URLRequest(url: url)) else { continue }
+                if (200..<300).contains(response.status), !response.data.isEmpty {
+                    found = response.data
+                    break
+                }
+                if url == candidates.first { failure = "Download failed (HTTP \(response.status)) for \(url.absoluteString)" }
+            }
+            guard let found else { throw SourceError(failure) }
+            payload = found
         }
 
         switch ext.kind {
