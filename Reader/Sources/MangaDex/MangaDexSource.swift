@@ -20,6 +20,14 @@ final class MangaDexSource: MangaSource, @unchecked Sendable {
         return r.map { URLQueryItem(name: "contentRating[]", value: $0) }
     }
 
+    /// MangaDex's image servers redirect browser-style User-Agents to a challenge page,
+    /// so covers and chapter pages must identify as the app, like the API requests do.
+    static let userAgent = "Reader-iOS/0.1"
+
+    func imageHeaders(for url: URL) async -> [String: String] {
+        ["User-Agent": Self.userAgent]
+    }
+
     func search(query: String, page: Int, next: String?) async throws -> SearchResults {
         var items: [URLQueryItem] = [
             .init(name: "limit", value: "\(pageSize)"),
@@ -95,7 +103,7 @@ final class MangaDexSource: MangaSource, @unchecked Sendable {
         var components = URLComponents(url: api.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!)
-        request.setValue("Reader-iOS/0.1", forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         let response = try await HTTP.send(request)
         guard (200..<300).contains(response.status) else { throw SourceError("MangaDex returned HTTP \(response.status)") }
         return try JSONDecoder().decode(T.self, from: response.data)
