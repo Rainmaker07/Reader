@@ -146,25 +146,77 @@ extension AidokuNextRuntime {
     /// followed (as far as it can settle without timers).
     func evaluate(_ context: JSContext, _ script: String, awaitPromise: Bool) -> String? {
         context.exception = nil
-        guard let result = context.evaluateScript(script), context.exception == nil else { return nil }
+        let result = context.evaluateScript(script)
+        if let exception = context.exception {
+            lastJSError = exception.toString()
+            context.exception = nil
+            return nil
+        }
         var value: JSValue? = result
-        if awaitPromise, result.isObject, let then = result.forProperty("then"), then.isObject {
+        if awaitPromise, let result, result.isObject, let then = result.forProperty("then"), then.isObject {
             var settled: JSValue?
-            var failed = false
+            var failure: String?
             let ok: @convention(block) (JSValue?) -> Void = { settled = $0 }
-            let bad: @convention(block) (JSValue?) -> Void = { _ in failed = true }
+            let bad: @convention(block) (JSValue?) -> Void = { failure = $0?.toString() ?? "rejected" }
             _ = result.invokeMethod("then", withArguments: [
                 JSValue(object: ok, in: context) as Any, JSValue(object: bad, in: context) as Any,
             ])
-            value = failed ? nil : settled
+            if let failure {
+                lastJSError = failure
+                return nil
+            }
+            value = settled
         }
-        guard let value, !value.isUndefined, !value.isNull else { return nil }
+        // A script that ends in nothing is not an error: sources often call `eval` only for its side effects.
+        guard let value, !value.isUndefined, !value.isNull else { return "" }
         if value.isObject, !value.isString,
            let json = context.objectForKeyedSubscript("JSON")?.invokeMethod("stringify", withArguments: [value]),
            json.isString {
             return json.toString()
         }
         return value.toString()
+    }
+
+    /// Gives a bare JavaScriptCore context the few browser globals scripts commonly assume.
+    func installBrowserGlobals(_ context: JSContext) {
+        context.exceptionHandler = { [weak self] _, exception in
+            self?.lastJSError = exception?.toString()
+        }
+        _ = context.evaluateScript("""
+        (function (g) {
+          if (!g.console) { g.console = { log() {}, info() {}, warn() {}, error() {}, debug() {} }; }
+          if (!g.window) g.window = g;
+          if (!g.self) g.self = g;
+          if (!g.globalThis) g.globalThis = g;
+          var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+          if (!g.btoa) g.btoa = function (input) {
+            var str = String(input), out = '';
+            for (var block = 0, charCode, i = 0, map = chars;
+                 str.charAt(i | 0) || (map = '=', i % 1);
+                 out += map.charAt(63 & block >> 8 - i % 1 * 8)) {
+              charCode = str.charCodeAt(i += 3 / 4);
+              if (charCode > 0xFF) throw new Error('InvalidCharacterError');
+              block = block << 8 | charCode;
+            }
+            return out;
+          };
+          if (!g.atob) g.atob = function (input) {
+            var str = String(input).replace(/=+$/, ''), out = '';
+            if (str.length % 4 == 1) throw new Error('InvalidCharacterError');
+            for (var bc = 0, bs = 0, buffer, i = 0; buffer = str.charAt(i++);
+                 ~buffer && (bs = bc % 4 ? bs * 64 + buffer : buffer, bc++ % 4)
+                   ? out += String.fromCharCode(255 & bs >> (-2 * bc & 6)) : 0) {
+              buffer = chars.indexOf(buffer);
+            }
+            return out;
+          };
+          // No event loop here: timers run their callback straight away.
+          if (!g.setTimeout) g.setTimeout = function (fn) { if (typeof fn === 'function') fn(); return 0; };
+          if (!g.clearTimeout) g.clearTimeout = function () {};
+          if (!g.setInterval) g.setInterval = function () { return 0; };
+          if (!g.clearInterval) g.clearInterval = function () {};
+        })(this);
+        """)
     }
 
     // MARK: Web views

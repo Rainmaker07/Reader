@@ -94,6 +94,8 @@ final class AidokuNextRuntime: @unchecked Sendable {
     var rateInterval: TimeInterval?
     /// Values the source sent with `env.send_partial_result` during the current call.
     var partials: [Data] = []
+    /// The last exception a source's JavaScript threw, shown when the source reports a JS failure.
+    var lastJSError: String?
 
     init(sourceId: String, wasm: [UInt8]) throws {
         self.sourceId = sourceId
@@ -155,7 +157,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
     func callForResult(_ export: String, _ args: [Int32]) throws -> Data {
         guard exports.contains(export) else { throw SourceError("Source does not implement \(export)") }
         let raw = try engine.call(export, args.map { .i32($0) }).first?.i32 ?? -1
-        guard raw > 0 else { throw Self.error(code: raw, export: export) }
+        guard raw > 0 else { throw error(code: raw, export: export) }
         let len = engine.readInt32(raw)
         defer {
             if exports.contains("free_result") { _ = try? engine.call("free_result", [.i32(raw)]) }
@@ -169,12 +171,12 @@ final class AidokuNextRuntime: @unchecked Sendable {
         return Data(engine.read(raw + 8, len - 8))
     }
 
-    private static func error(code: Int32, export: String) -> SourceError {
+    private func error(code: Int32, export: String) -> SourceError {
         switch code {
         case -2: SourceError("This source does not support that feature")
         case -3: SourceError("Network request failed")
         case -4: SourceError("The source could not parse the page")
-        case -5: SourceError("The source's JavaScript failed")
+        case -5: SourceError(lastJSError.map { "The source's JavaScript failed: \($0)" } ?? "The source's JavaScript failed")
         case -9: SourceError("The source could not read its input")
         default: SourceError("\(export) failed (code \(code))")
         }
@@ -506,6 +508,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
         // ---------- js ----------
         case ("js", "context_create"):
             guard let ctx = JSContext() else { return ret(-2) }
+            installBrowserGlobals(ctx)
             return put(.js(ctx))
         case ("js", "context_eval"):
             guard case .js(let ctx)? = value(a[0].i32) else { return ret(-2) }
