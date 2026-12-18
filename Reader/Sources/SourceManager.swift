@@ -203,7 +203,7 @@ final class SourceManager {
             AvailableExtension(
                 sourceId: s.id, name: s.name, version: s.version ?? "0", language: s.language,
                 iconURL: s.icon.map { base.appending(path: s.id).appending(path: "includes").appending(path: $0) },
-                downloadURL: base.appending(path: s.id).appending(path: "index.js"),
+                downloadURL: base.appending(path: s.id).appending(path: "source.js"),
                 kind: .paperback, isNSFW: s.contentRating?.uppercased() == "ADULT",
                 summary: s.desc ?? s.description, repository: base,
                 website: s.websiteBaseURL.flatMap(URL.init(string:)))
@@ -269,6 +269,7 @@ final class SourceManager {
                 let id = ext.sourceId
                 let base = ext.repository
                 candidates += [
+                    base.appending(path: id).appending(path: "index.js"),
                     base.appending(path: "bundles").appending(path: id).appending(path: "index.js"),
                     base.appending(path: "sources").appending(path: id).appending(path: "index.js"),
                     base.appending(path: id + ".js"),
