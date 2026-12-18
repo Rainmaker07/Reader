@@ -95,14 +95,28 @@ struct KindBadge: View {
 /// Wrapping row of tag capsules.
 struct TagFlow: View {
     let tags: [String]
+    var limit = 5
+    @State private var expanded = false
+
+    private var shown: [String] { expanded ? tags : Array(tags.prefix(limit)) }
+
     var body: some View {
         FlowLayout(spacing: 6) {
-            ForEach(tags, id: \.self) { tag in
+            ForEach(shown, id: \.self) { tag in
                 Text(tag)
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .glassEffect(.regular, in: .capsule)
+            }
+            if tags.count > limit {
+                Button(expanded ? "Show less" : "Show \(tags.count - limit) more") {
+                    withAnimation(.snappy) { expanded.toggle() }
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundStyle(.tint)
             }
         }
     }
