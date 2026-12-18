@@ -5,6 +5,7 @@ struct MangaDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(SourceManager.self) private var manager
     @Query private var libraryMatches: [LibraryEntry]
+    @State private var taggingEntry: LibraryEntry?
     @Query private var progress: [ChapterProgress]
 
     @State private var manga: Manga
@@ -69,6 +70,11 @@ struct MangaDetailView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                if let entry = libraryEntry {
+                    Button("Tags", systemImage: "tag") { taggingEntry = entry }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 if let url = manga.url {
                     ShareLink(item: url)
                 }
@@ -78,6 +84,9 @@ struct MangaDetailView: View {
         .task { await load() }
         .fullScreenCover(item: $session) { session in
             ReaderView(session: session)
+        }
+        .sheet(item: $taggingEntry) { entry in
+            EntryTagsSheet(entry: entry)
         }
     }
 
@@ -383,6 +392,8 @@ struct MangaDetailView: View {
             entry.unreadCount = chapters.filter { !readIds.contains($0.id) }.count
             entry.lastChapterCount = chapters.count
             context.insert(entry)
+            let hasTags = ((try? context.fetchCount(FetchDescriptor<LibraryCategory>())) ?? 0) > 0
+            if hasTags { taggingEntry = entry }
         }
     }
 

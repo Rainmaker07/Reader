@@ -81,14 +81,16 @@ final class ChapterProgress {
     var chapter: Chapter? { chapterData.flatMap { try? JSONDecoder().decode(Chapter.self, from: $0) } }
 }
 
-/// A user-made shelf in the library.
+/// A user-made tag for organising the library (stored as a "category").
 @Model
 final class LibraryCategory {
     @Attribute(.unique) var id: String
     var name: String
     var order: Int
+    var colorName: String = "indigo"
 
-    init(name: String, order: Int, id: String = UUID().uuidString) {
+    init(name: String, order: Int, colorName: String = "indigo", id: String = UUID().uuidString) {
+        self.colorName = colorName
         self.id = id
         self.name = name
         self.order = order
