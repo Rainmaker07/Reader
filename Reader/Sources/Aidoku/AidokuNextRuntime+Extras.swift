@@ -179,7 +179,8 @@ extension AidokuNextRuntime {
 
     /// Gives a bare JavaScriptCore context the few browser globals scripts commonly assume.
     func installBrowserGlobals(_ context: JSContext) {
-        context.exceptionHandler = { [weak self] _, exception in
+        context.exceptionHandler = { [weak self] ctx, exception in
+            ctx?.exception = exception
             self?.lastJSError = exception?.toString()
         }
         _ = context.evaluateScript("""
