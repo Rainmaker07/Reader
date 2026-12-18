@@ -218,7 +218,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
             let pointer = a[0].i32
             if pointer > 0 {
                 let len = Int(engine.readInt32(pointer))
-                if len >= 8 { partials.append(Data(engine.read(pointer + 8, len - 8))) }
+                if len >= 8 { partials.append(Data(engine.read(pointer + 8, Int32(len - 8)))) }
             }
             return []
 
@@ -265,7 +265,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
             } else {
                 let len = engine.readInt32(pointer)
                 guard len >= 8 else { return ret(-2) }
-                UserDefaults.standard.set(Data(engine.read(pointer + 8, len - 8)), forKey: key)
+                UserDefaults.standard.set(Data(engine.read(pointer + 8, Int32(len - 8))), forKey: key)
             }
             return ret(0)
 

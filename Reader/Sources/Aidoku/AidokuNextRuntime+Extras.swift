@@ -13,7 +13,7 @@ extension AidokuNextRuntime {
         guard pointer > 0 else { return nil }
         let len = Int(engine.readInt32(pointer))
         guard len >= 8 else { return nil }
-        return PostcardReader(Data(engine.read(pointer + 8, len - 8)))
+        return PostcardReader(Data(engine.read(pointer + 8, Int32(len - 8))))
     }
 
     /// `Path { ops: Vec<PathOp> }`. PathOp: MoveTo 0, LineTo 1, QuadTo 2, CubicTo 3, Arc 4, Close 5.
