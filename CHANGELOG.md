@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7]
+
+### Changed
+- Reader loads pages ahead of you: the next 10 pages download in the background (three at a time, at low priority), and the next 3 are decoded, so pages are ready before you scroll to them. Pages already loaded appear on the first frame, with no spinner.
+- The next chapter's page list and first pages are fetched near the end of the current chapter, so it opens instantly.
+- Off-screen pages release their memory and come back from the cache, so long webtoons stay light. Background loading shrinks in Low Power Mode and stops when you close the reader.
+
 ## [0.1.6]
 
 ### Changed

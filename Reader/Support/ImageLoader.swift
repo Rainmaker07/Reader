@@ -7,13 +7,82 @@ import UIKit
 actor ImageLoader {
     static let shared = ImageLoader()
 
-    private let cache: NSCache<NSString, UIImage> = {
+    /// Decoded images. NSCache is thread-safe, so views can peek at it without waiting for the actor.
+    nonisolated(unsafe) private let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.totalCostLimit = 256 << 20
         return c
     }()
     private var archives: [URL: ZipArchive] = [:]
     private var inFlight: [String: Task<UIImage, Error>] = [:]
+    private var inFlightData: [String: Task<Data, Error>] = [:]
+    private var prefetchTask: Task<Void, Never>?
+    private var warmTask: Task<Void, Never>?
+
+    /// Downloaded but not yet decoded pages (compressed, so many fit). Lets the reader fetch far ahead cheaply.
+    nonisolated(unsafe) private static let dataCache: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>()
+        c.totalCostLimit = 96 << 20
+        return c
+    }()
+
+    /// A decoded page that is already in memory, if any.
+    nonisolated func cachedImage(for page: Page) -> UIImage? {
+        cache.object(forKey: Self.cacheKey(page) as NSString)
+    }
+
+    private static func isRemote(_ page: Page) -> Bool {
+        switch page {
+        case .remote, .sourceImage, .remoteArchiveEntry: true
+        default: false
+        }
+    }
+
+    /// Warms the pages after the one being read: the first few are decoded, the rest are only downloaded.
+    /// A few requests run at a time at low priority so reading stays smooth, and a newer call replaces an older one.
+    func prefetch(_ pages: [Page], headers: [String: String], decodeAhead: Int = 3) {
+        prefetchTask?.cancel()
+        let low = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let list = pages.filter(Self.isRemote).prefix(low ? 4 : 10)
+        guard !list.isEmpty else { return }
+        let concurrency = low ? 1 : 3
+        let decode = low ? 1 : decodeAhead
+        prefetchTask = Task(priority: .utility) {
+            await withTaskGroup(of: Void.self) { group in
+                var running = 0
+                for (index, page) in list.enumerated() {
+                    if Task.isCancelled { break }
+                    if running >= concurrency { await group.next(); running -= 1 }
+                    group.addTask {
+                        if index < decode { _ = try? await self.image(for: page, headers: headers) }
+                        else { _ = try? await self.fetchData(page, headers: headers) }
+                    }
+                    running += 1
+                }
+                await group.waitForAll()
+            }
+        }
+    }
+
+    /// Downloads the first pages of the next chapter ahead of time (bytes only, no decoding).
+    func warm(_ pages: [Page], headers: [String: String]) {
+        warmTask?.cancel()
+        let list = pages.filter(Self.isRemote).prefix(3)
+        guard !list.isEmpty, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        warmTask = Task(priority: .utility) {
+            for page in list {
+                if Task.isCancelled { return }
+                _ = try? await self.fetchData(page, headers: headers)
+            }
+        }
+    }
+
+    func cancelPrefetch() {
+        prefetchTask?.cancel()
+        warmTask?.cancel()
+        prefetchTask = nil
+        warmTask = nil
+    }
 
     func image(for page: Page, headers: [String: String] = [:], maxDimension: CGFloat = 2400) async throws -> UIImage {
         let key = Self.cacheKey(page) as NSString
@@ -43,6 +112,19 @@ actor ImageLoader {
 
     /// The original bytes of a page, before decoding. Used for display and for saving downloads.
     func fetchData(_ page: Page, headers: [String: String] = [:]) async throws -> Data {
+        guard Self.isRemote(page) else { return try await fetchDataUncached(page, headers: headers) }
+        let key = Self.cacheKey(page)
+        if let hit = Self.dataCache.object(forKey: key as NSString) { return hit as Data }
+        if let running = inFlightData[key] { return try await running.value }
+        let task = Task<Data, Error> { try await self.fetchDataUncached(page, headers: headers) }
+        inFlightData[key] = task
+        defer { inFlightData[key] = nil }
+        let data = try await task.value
+        Self.dataCache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+        return data
+    }
+
+    private func fetchDataUncached(_ page: Page, headers: [String: String]) async throws -> Data {
         switch page {
         case .remote(let url, let pageHeaders):
             var request = URLRequest(url: url)

@@ -19,6 +19,7 @@ struct ReaderView: View {
     @State private var mode: ReadingMode?
     @State private var headers: [String: String] = [:]
     @State private var pendingStart: Int
+    @State private var preload = NextChapterPreload()
 
     init(session: ReaderSession) {
         self.session = session
@@ -51,9 +52,17 @@ struct ReaderView: View {
         .persistentSystemOverlays(overlay ? .automatic : .hidden)
         .preferredColorScheme(.dark)
         .task(id: chapter.id) { await loadChapter() }
-        .onChange(of: current) { _, newValue in saveProgress(newValue ?? 0) }
+        .onChange(of: current) { _, newValue in
+            let index = newValue ?? 0
+            saveProgress(index)
+            prefetch(from: index + 1)
+            if !pages.isEmpty, index >= pages.count - 4 { preloadNextChapter() }
+        }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = keepAwake }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            Task { await ImageLoader.shared.cancelPrefetch() }
+        }
     }
 
     // MARK: Content
@@ -287,16 +296,23 @@ struct ReaderView: View {
         error = nil
         pages = []
         do {
-            let loaded = try await source.pages(for: session.manga, chapter: chapter)
-            if let first = loaded.first, case .remote(let url, _) = first {
-                headers = await source.imageHeaders(for: url)
+            let loaded: [Page]
+            if let ready = preload.take(chapter.id) {
+                // The page list was fetched while you were reading the previous chapter.
+                loaded = ready.pages
+                headers = ready.headers
+            } else {
+                loaded = try await source.pages(for: session.manga, chapter: chapter)
+                if let first = loaded.first, case .remote(let url, _) = first {
+                    headers = await source.imageHeaders(for: url)
+                }
             }
             pages = loaded
             let start = min(pendingStart, max(loaded.count - 1, 0))
             current = start
             loading = false
             saveProgress(start)
-            prefetch(from: start)
+            prefetch(from: start + 1)
         } catch {
             self.error = error.localizedDescription
             loading = false
@@ -304,11 +320,26 @@ struct ReaderView: View {
     }
 
     private func prefetch(from index: Int) {
-        let upcoming = pages.dropFirst(index).prefix(4)
+        guard index < pages.count else { return }
+        let upcoming = Array(pages.dropFirst(index))
         let headers = headers
-        Task.detached(priority: .utility) {
-            for page in upcoming {
-                _ = try? await ImageLoader.shared.image(for: page, headers: headers)
+        Task { await ImageLoader.shared.prefetch(upcoming, headers: headers) }
+    }
+
+    /// Near the end of a chapter, fetch the next chapter's page list and its first pages so it opens instantly.
+    private func preloadNextChapter() {
+        guard let next = nextChapter, let source, !preload.isBusy(next.id) else { return }
+        preload.start(next.id)
+        let manga = session.manga
+        Task {
+            do {
+                let loaded = try await source.pages(for: manga, chapter: next)
+                var nextHeaders: [String: String] = [:]
+                if let first = loaded.first, case .remote(let url, _) = first { nextHeaders = await source.imageHeaders(for: url) }
+                preload.finish(next.id, pages: loaded, headers: nextHeaders)
+                await ImageLoader.shared.warm(loaded, headers: nextHeaders)
+            } catch {
+                preload.fail(next.id)
             }
         }
     }
@@ -344,7 +375,6 @@ struct ReaderView: View {
         let mangaKey = session.manga.key
         let entries = FetchDescriptor<LibraryEntry>(predicate: #Predicate { $0.key == mangaKey })
         if let entry = try? context.fetch(entries).first { entry.lastReadAt = .now }
-        if index % 3 == 0 { prefetch(from: index + 1) }
     }
 }
 
@@ -358,6 +388,16 @@ struct PageView: View {
 
     @State private var image: UIImage?
     @State private var failed: String?
+
+    init(page: Page, index: Int, headers: [String: String], zoomable: Bool, fit: Bool) {
+        self.page = page
+        self.index = index
+        self.headers = headers
+        self.zoomable = zoomable
+        self.fit = fit
+        // A page that was prefetched shows on the first frame, with no spinner.
+        _image = State(initialValue: ImageLoader.shared.cachedImage(for: page))
+    }
 
     var body: some View {
         Group {
@@ -389,10 +429,14 @@ struct PageView: View {
             }
         }
         .task(id: page) { await load() }
+        .onAppear { if image == nil { image = ImageLoader.shared.cachedImage(for: page) } }
+        // Off-screen pages give their pixels back; they come back from the cache when scrolled to again.
+        .onDisappear { image = nil }
     }
 
     private func load() async {
         failed = nil
+        if image != nil { return }
         do {
             image = try await ImageLoader.shared.image(for: page, headers: headers)
         } catch {
@@ -462,4 +506,19 @@ struct ZoomableImage: UIViewRepresentable {
             }
         }
     }
+}
+
+/// Remembers a next chapter's page list that was fetched ahead of time.
+final class NextChapterPreload {
+    private var ready: [String: (pages: [Page], headers: [String: String])] = [:]
+    private var busy: Set<String> = []
+
+    func isBusy(_ id: String) -> Bool { busy.contains(id) || ready[id] != nil }
+    func start(_ id: String) { busy.insert(id) }
+    func finish(_ id: String, pages: [Page], headers: [String: String]) {
+        busy.remove(id)
+        ready[id] = (pages, headers)
+    }
+    func fail(_ id: String) { busy.remove(id) }
+    func take(_ id: String) -> (pages: [Page], headers: [String: String])? { ready.removeValue(forKey: id) }
 }
