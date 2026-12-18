@@ -2,7 +2,17 @@ import Foundation
 
 /// Shared networking for every source runtime. Cookies are shared with web views via HTTPCookieStorage.
 enum HTTP {
-    static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+    /// Mobile Safari's User-Agent for this device's iOS version. The Cloudflare web view uses the same string,
+    /// because `cf_clearance` cookies only work for the User-Agent that earned them.
+    static let userAgent: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let os = "\(v.majorVersion)_\(v.minorVersion)" + (v.patchVersion > 0 ? "_\(v.patchVersion)" : "")
+        return "Mozilla/5.0 (iPhone; CPU iPhone OS \(os) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            + "Version/\(v.majorVersion).\(v.minorVersion) Mobile/15E148 Safari/604.1"
+    }()
+
+    /// Set this header (any value) on a request to skip the Cloudflare web view for it. It is not sent.
+    static let noChallengeHeader = "X-Reader-No-Challenge"
 
     static let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -26,9 +36,28 @@ enum HTTP {
         }
     }
 
+    /// Sends a request. If Cloudflare answers with a challenge, the user is shown a web view to pass it
+    /// and the request is sent once more with the new clearance cookie.
     static func send(_ request: URLRequest) async throws -> Response {
         var request = request
-        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+        let interactive = request.value(forHTTPHeaderField: noChallengeHeader) == nil
+        request.setValue(nil, forHTTPHeaderField: noChallengeHeader)
+        let response = try await perform(request)
+        guard interactive, Cloudflare.isChallenge(response), let url = request.url else { return response }
+        guard await CloudflareSolver.shared.solve(url: url) else { return response }
+        return try await perform(request)
+    }
+
+    private static func perform(_ request: URLRequest) async throws -> Response {
+        var request = request
+        if let url = request.url, let clearance = Cloudflare.clearance(for: url) {
+            // A clearance only counts with the User-Agent that earned it, so it wins over a source's own.
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            // URLSession doesn't add stored cookies when a source sets its own Cookie header.
+            if let cookie = request.value(forHTTPHeaderField: "Cookie"), !cookie.contains("cf_clearance=") {
+                request.setValue(cookie + "; cf_clearance=\(clearance.value)", forHTTPHeaderField: "Cookie")
+            }
+        } else if request.value(forHTTPHeaderField: "User-Agent") == nil {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
         let (data, response) = try await session.data(for: request)

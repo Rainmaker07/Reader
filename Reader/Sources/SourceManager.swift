@@ -22,6 +22,7 @@ struct AvailableExtension: Identifiable, Hashable, Sendable {
     var isNSFW: Bool
     var summary: String?
     var repository: URL
+    var website: URL? = nil
 }
 
 /// An extension installed on disk.
@@ -100,26 +101,32 @@ final class SourceManager {
 
     private func instantiate(_ ext: InstalledExtension) async throws -> any MangaSource {
         let dir = extensionsRoot.appending(path: ext.directory, directoryHint: .isDirectory)
-        let info = ext.info
+        var info = ext.info
         switch info.kind {
         case .paperback:
             let bundle = try String(contentsOf: dir.appending(path: "index.js"), encoding: .utf8)
-            return try await Task.detached { try PaperbackSource(info: info, bundle: bundle) }.value
+            let pbInfo = info
+            return try await Task.detached { try PaperbackSource(info: pbInfo, bundle: bundle) }.value
         case .aidoku:
             let wasm = try [UInt8](Data(contentsOf: dir.appending(path: "main.wasm")))
             let jsonData = (try? Data(contentsOf: dir.appending(path: "source.json"))) ?? Data("{}".utf8)
             let json = (try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]) ?? [:]
+            if info.website == nil, let meta = json["info"] as? [String: Any] {
+                let link = (meta["url"] as? String) ?? (meta["urls"] as? [String])?.first
+                info.website = link.flatMap(URL.init(string:))
+            }
             let settings = (try? Data(contentsOf: dir.appending(path: "settings.json")))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) }
             let box = SendableBox((json, settings))
+            let wasmInfo = info
             return try await Task.detached { () throws -> any MangaSource in
                 // 2025 sources export `start`/`free_result` and `get_search_manga_list`;
                 // legacy ones export `get_manga_list(filters, page)` and `get_manga_details`.
                 let exports = try WasmBinary(wasm).exports
                 if exports["get_search_manga_list"] != nil || exports["free_result"] != nil {
-                    return try AidokuNextSource(info: info, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1)
+                    return try AidokuNextSource(info: wasmInfo, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1)
                 }
-                return try AidokuSource(info: info, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1)
+                return try AidokuSource(info: wasmInfo, wasm: wasm, sourceJSON: box.value.0, settingsJSON: box.value.1)
             }.value
         case .builtin:
             throw SourceError("Built-in sources are not installable")
@@ -183,6 +190,7 @@ final class SourceManager {
                 let description: String?
                 let language: String?
                 let contentRating: String?
+                let websiteBaseURL: String?
             }
             let sources: [Source]
             let repositoryName: String?
@@ -195,7 +203,8 @@ final class SourceManager {
                 iconURL: s.icon.map { base.appending(path: s.id).appending(path: "includes").appending(path: $0) },
                 downloadURL: base.appending(path: s.id).appending(path: "index.js"),
                 kind: .paperback, isNSFW: s.contentRating?.uppercased() == "ADULT",
-                summary: s.desc ?? s.description, repository: base)
+                summary: s.desc ?? s.description, repository: base,
+                website: s.websiteBaseURL.flatMap(URL.init(string:)))
         }
         return (name, items)
     }
@@ -228,8 +237,10 @@ final class SourceManager {
             let version = (s["version"] as? Int).map(String.init) ?? (s["version"] as? String) ?? "0"
             let lang = (s["lang"] as? String) ?? (s["languages"] as? [String])?.first
             let nsfw = ((s["nsfw"] as? Int) ?? 0) >= 2 || ((s["contentRating"] as? Int) ?? 0) >= 2
+            let site = ((s["baseURL"] as? String) ?? (s["url"] as? String)).flatMap(URL.init(string:))
             return AvailableExtension(sourceId: id, name: title, version: version, language: lang, iconURL: icon,
-                                      downloadURL: download, kind: .aidoku, isNSFW: nsfw, summary: nil, repository: base)
+                                      downloadURL: download, kind: .aidoku, isNSFW: nsfw, summary: nil, repository: base,
+                                      website: site)
         }
         return (name, items)
     }
@@ -277,7 +288,8 @@ final class SourceManager {
         }
 
         let info = SourceInfo(id: ext.sourceId, name: ext.name, version: ext.version, language: ext.language,
-                              iconURL: ext.iconURL, kind: ext.kind, isNSFW: ext.isNSFW, summary: ext.summary)
+                              iconURL: ext.iconURL, kind: ext.kind, isNSFW: ext.isNSFW, summary: ext.summary,
+                              website: ext.website)
         let record = InstalledExtension(info: info, repository: ext.repository, directory: directory)
         installed.removeAll { $0.id == record.id }
         installed.append(record)

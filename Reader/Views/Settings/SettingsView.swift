@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("mangadex.language") private var mangadexLanguage = "en"
     @AppStorage("library.autoAddLocal") private var autoAddLocal = true
     @State private var cacheCleared = false
+    @State private var cookiesCleared = false
 
     private let languages = ["en": "English", "ja": "Japanese", "es": "Spanish", "es-la": "Spanish (LatAm)",
                              "fr": "French", "de": "German", "it": "Italian", "pt-br": "Portuguese (BR)",
@@ -54,6 +55,13 @@ struct SettingsView: View {
                     }
                 }
                 if cacheCleared { Text("Cache cleared").foregroundStyle(.secondary) }
+                Button("Clear Cookies", role: .destructive) {
+                    Task {
+                        await Cloudflare.clearAllCookies()
+                        cookiesCleared = true
+                    }
+                }
+                if cookiesCleared { Text("Cookies cleared. Sites may ask you to pass Cloudflare checks or log in again.").foregroundStyle(.secondary) }
             }
 
             Section {

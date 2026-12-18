@@ -11,11 +11,11 @@ A native iOS manga reader in SwiftUI. Its layout follows Paperback (Library, Bro
 | Local library: CBZ / ZIP / PDF / image folders, imported or dropped into *Files › On My iPhone › Reader* | ✅ |
 | MangaDex via the official API | ✅ |
 | Paperback extensions (JavaScriptCore): 0.6 `paperback-extensions-common`, 0.8 `@paperback/types`, 1.0 `Application.*` | ✅ first pass |
-| Aidoku extensions (WebAssembly via WasmKit): original `aidoku-rs` import ABI | ✅ first pass |
-| Aidoku sources built with the newer 2025 source API | ❌ not yet. They show a clear error |
+| Aidoku extensions (WebAssembly via WasmKit): original import ABI and the 2025 `aidoku-rs` source API | ✅ first pass |
 | Reader: right-to-left, left-to-right, vertical paged, webtoon; pinch and double-tap zoom; tap zones; chapter-to-chapter | ✅ |
 | Library, History, global Search, reading progress (SwiftData) | ✅ |
-| Downloads, trackers (AniList/MAL), Cloudflare web-view bypass, source settings UI | planned |
+| Cloudflare: challenges open a web view automatically, requests retry with the clearance cookie; *Open Website* per source | ✅ |
+| Downloads, trackers (AniList/MAL), source settings UI | planned |
 
 ## Install on your iPhone (Xcode)
 

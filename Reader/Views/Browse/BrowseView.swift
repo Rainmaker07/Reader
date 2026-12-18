@@ -109,6 +109,18 @@ struct SourceView: View {
         .navigationTitle(source.info.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(source.info.name)")
+        .toolbar {
+            if let website = source.info.website {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("More", systemImage: "ellipsis") {
+                        Button("Open Website", systemImage: "safari") {
+                            CloudflareSolver.shared.open(website)
+                        }
+                        Button("Reload", systemImage: "arrow.clockwise") { reload() }
+                    }
+                }
+            }
+        }
         .onSubmit(of: .search) { reload() }
         .onChange(of: query) { _, newValue in
             if newValue.isEmpty { reload() }
