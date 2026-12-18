@@ -27,6 +27,11 @@ struct RootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .overlay {
+            // Hides the app until the lock window is up, so nothing flashes at launch.
+            if AppLock.shared.state != .unlocked { Color(.systemBackground).ignoresSafeArea() }
+        }
+        .task { AppLock.shared.launch() }
         .sheet(isPresented: Binding(get: { !accepted }, set: { _ in })) {
             WelcomeNotice { accepted = true }
         }

@@ -27,6 +27,7 @@ struct ReaderApp: App {
         .modelContainer(Self.container)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { BackgroundRefresh.schedule() }
+            AppLock.shared.phaseChanged(phase)
         }
     }
 }

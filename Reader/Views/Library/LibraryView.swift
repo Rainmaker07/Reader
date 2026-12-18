@@ -9,7 +9,6 @@ struct LibraryView: View {
     @Query(sort: \LibraryCategory.order) private var categories: [LibraryCategory]
     @AppStorage("library.sort") private var sort: LibrarySort = .recentlyAdded
     @AppStorage("library.category") private var selectedCategory = ""
-    @AppStorage("library.source") private var selectedSource = LocalSource.sourceId
     @AppStorage("library.unreadOnly") private var unreadOnly = false
     @AppStorage("library.autoRefresh") private var autoRefresh = true
     @State private var query = ""
@@ -37,7 +36,6 @@ struct LibraryView: View {
 
     private var visible: [LibraryEntry] {
         var list = entries
-        if selectedSource != Self.allSources { list = list.filter { $0.sourceId == selectedSource } }
         if let activeCategory { list = list.filter { $0.categoryIds.contains(activeCategory.id) } }
         if unreadOnly { list = list.filter { $0.unreadCount > 0 } }
         if !query.isEmpty {
@@ -52,33 +50,10 @@ struct LibraryView: View {
         }
     }
 
-    private static let allSources = "*"
-
-    /// Tabs along the top: Local first, then every other installed source, then everything together.
-    private var sourceTabs: [(id: String, name: String)] {
-        let others = sources.sources.map(\.info).filter { $0.id != LocalSource.sourceId }
-        return [(LocalSource.sourceId, "Local")] + others.map { ($0.id, $0.name) } + [(Self.allSources, "All")]
-    }
-
-    private var sourcePicker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(sourceTabs, id: \.id) { tab in
-                        chip(tab.name, selected: tab.id == selectedSource) { selectedSource = tab.id }
-                    }
-                }
-                .padding(.horizontal)
-            }
-        }
-        .padding(.top, 8)
-    }
-
     private let columns = [GridItem(.adaptive(minimum: 108, maximum: 180), spacing: 14)]
 
     var body: some View {
         ScrollView {
-            sourcePicker
             if entries.isEmpty {
                 ContentUnavailableView {
                     Label("Your Library Is Empty", systemImage: "books.vertical")
@@ -174,34 +149,20 @@ struct LibraryView: View {
 
     // MARK: Pieces
 
-    /// Entries visible on the current source tab, before tag and unread filters (for tag counts).
-    private var sourceEntries: [LibraryEntry] {
-        selectedSource == Self.allSources ? entries : entries.filter { $0.sourceId == selectedSource }
-    }
-
     private var shelfPicker: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                TagChip(title: "All", symbol: "books.vertical", color: .accentColor, count: sourceEntries.count,
+                TagChip(title: "All", symbol: "books.vertical", color: .accentColor, count: entries.count,
                         selected: activeCategory == nil) { selectedCategory = "" }
                 ForEach(categories) { category in
                     TagChip(title: category.name, symbol: "square.grid.2x2", color: TagColor.color(category.colorName),
-                            count: sourceEntries.filter { $0.categoryIds.contains(category.id) }.count,
+                            count: entries.filter { $0.categoryIds.contains(category.id) }.count,
                             selected: category.id == selectedCategory) { selectedCategory = category.id }
                 }
             }
             .padding(.horizontal)
         }
         .padding(.vertical, 8)
-    }
-
-    @ViewBuilder
-    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        if selected {
-            Button(title, action: action).buttonStyle(.glassProminent)
-        } else {
-            Button(title, action: action).buttonStyle(.glass)
-        }
     }
 
     @ViewBuilder

@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- App lock: Face ID, a separate passcode, or both (either one, or both required), with a "lock after" delay and a blank app-switcher screen.
+- Library tags: coloured chips with counts, a tag editor, and tagging from the title page or the library.
+- Title pages show five genres and hide the rest behind "Show more".
+
+### Changed
+- Removed the per-source tabs from the Library.
+
 ## [0.2.0]
 
 ### Added

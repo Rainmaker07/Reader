@@ -116,6 +116,11 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    SecurityView()
+                } label: {
+                    Label("App Lock", systemImage: "lock")
+                }
                 NavigationLink("Privacy & Legal") { LegalView() }
                 LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1")
                 LabeledContent("Extension Runtimes", value: "JavaScriptCore · WebAssembly")
