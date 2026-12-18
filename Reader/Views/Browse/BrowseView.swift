@@ -180,7 +180,7 @@ struct SourceView: View {
             }
             .padding(.horizontal)
 
-            if loading {
+            if loading && items.isEmpty {
                 ProgressView().padding(32)
             } else if let error {
                 ContentUnavailableView {
@@ -233,7 +233,14 @@ struct SourceView: View {
         loading = true
         let q = query, p = page, n = next, sel = selection, list = listing
         let useListing = q.isEmpty && sel.isEmpty && list != nil && listings.count > 1
+        let cacheKey = SearchCache.key(source: source.info.id, query: q, listing: useListing ? list?.id : nil, filters: sel, page: p)
         searchTask = Task {
+            // The first page shows instantly from the last visit, then is replaced by a fresh copy.
+            var shownFromCache = false
+            if p == 1, let cached = await SearchCache.shared.get(cacheKey), !Task.isCancelled {
+                items = cached.items
+                shownFromCache = true
+            }
             do {
                 let result: SearchResults
                 if useListing, let list {
@@ -242,13 +249,21 @@ struct SourceView: View {
                     result = try await source.search(query: q, page: p, next: n, filters: sel)
                 }
                 guard !Task.isCancelled else { return }
-                let known = Set(items.map(\.id))
-                items += result.items.filter { !known.contains($0.id) }
+                if p == 1 {
+                    var seen = Set<String>()
+                    items = result.items.filter { seen.insert($0.id).inserted }
+                    Task { await SearchCache.shared.set(cacheKey, items: result.items, hasMore: result.hasMore, next: result.next) }
+                } else {
+                    let known = Set(items.map(\.id))
+                    items += result.items.filter { !known.contains($0.id) }
+                }
                 hasMore = result.hasMore && !result.items.isEmpty
                 next = result.next
                 page = p + 1
             } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                // Keep showing the saved results if the fresh load fails.
+                if !Task.isCancelled, !shownFromCache { self.error = error.localizedDescription }
+                if shownFromCache { hasMore = false }
             }
             loading = false
         }

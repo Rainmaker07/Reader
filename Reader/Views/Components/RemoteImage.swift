@@ -10,6 +10,15 @@ struct RemoteImage: View {
     @State private var image: UIImage?
     @State private var failed = false
 
+    init(url: URL?, sourceId: String? = nil, maxDimension: CGFloat = 600, contentMode: ContentMode = .fill) {
+        self.url = url
+        self.sourceId = sourceId
+        self.maxDimension = maxDimension
+        self.contentMode = contentMode
+        // Covers seen before show on the very first frame instead of flashing a placeholder.
+        _image = State(initialValue: ThumbnailCache.peek(url, size: maxDimension))
+    }
+
     var body: some View {
         ZStack {
             if let image {
@@ -36,13 +45,19 @@ struct RemoteImage: View {
     private func load() async {
         guard let url else { failed = true; return }
         failed = false
+        if let cached = ThumbnailCache.peek(url, size: maxDimension) {
+            image = cached
+            return
+        }
         let page: Page = url.isFileURL ? .file(url) : .remote(url, headers: [:])
         var headers: [String: String] = [:]
         if !url.isFileURL, let sourceId, let source = await SourceManager.shared.source(id: sourceId) {
             headers = await source.imageHeaders(for: url)
         }
         do {
-            image = try await ImageLoader.shared.image(for: page, headers: headers, maxDimension: maxDimension)
+            let loaded = try await ImageLoader.shared.image(for: page, headers: headers, maxDimension: maxDimension)
+            ThumbnailCache.store(loaded, for: url, size: maxDimension)
+            image = loaded
         } catch {
             failed = true
         }

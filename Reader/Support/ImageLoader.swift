@@ -47,7 +47,7 @@ actor ImageLoader {
         case .remote(let url, let pageHeaders):
             var request = URLRequest(url: url)
             headers.merging(pageHeaders) { $1 }.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-            let response = try await HTTP.send(request)
+            let response = try await HTTP.send(request, image: true)
             guard (200..<400).contains(response.status) else { throw SourceError("Image HTTP \(response.status)") }
             return response.data
         case .sourceImage(let url, let sourceId, let context):
@@ -57,7 +57,7 @@ actor ImageLoader {
                 var request = URLRequest(url: url)
                 let extra = await source?.imageHeaders(for: url) ?? [:]
                 headers.merging(extra) { $1 }.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-                let response = try await HTTP.send(request)
+                let response = try await HTTP.send(request, image: true)
                 guard (200..<400).contains(response.status) else { throw SourceError("Image HTTP \(response.status)") }
                 data = response.data
             }

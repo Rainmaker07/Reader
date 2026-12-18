@@ -32,6 +32,14 @@ actor RateLimiter {
             case .off: .infinity
             }
         }
+        /// Images are plain CDN downloads, so they get their own wider pool and aren't spaced out.
+        var maxConcurrentImages: Int {
+            switch self {
+            case .normal: 10
+            case .gentle: 4
+            case .off: .max
+            }
+        }
         var maxConcurrent: Int {
             switch self {
             case .normal: 6
@@ -55,29 +63,35 @@ actor RateLimiter {
     private var sourceInterval: [String: TimeInterval] = [:]
 
     /// Waits until a request to `host` may start. Pair every call with `release`.
-    func acquire(_ host: String, minInterval: TimeInterval? = nil) async {
+    func acquire(_ host: String, minInterval: TimeInterval? = nil, image: Bool = false) async {
         let mode = Self.mode
-        if let minInterval, minInterval > 0 { sourceInterval[host] = min(minInterval, 60) }
+        if !image, let minInterval, minInterval > 0 { sourceInterval[host] = min(minInterval, 60) }
         guard mode != .off else { return }
 
-        while active[host, default: 0] >= mode.maxConcurrent {
-            await withCheckedContinuation { waiting[host, default: []].append($0) }
+        let key = image ? host + "#img" : host
+        let limit = image ? mode.maxConcurrentImages : mode.maxConcurrent
+        while active[key, default: 0] >= limit {
+            await withCheckedContinuation { waiting[key, default: []].append($0) }
         }
-        active[host, default: 0] += 1
+        active[key, default: 0] += 1
 
-        let interval = max(1 / mode.perSecond, sourceInterval[host] ?? 0)
         let now = Date()
-        let start = max(now, nextSlot[host] ?? now, blockedUntil[host] ?? now)
-        nextSlot[host] = start.addingTimeInterval(interval)
+        var start = max(now, blockedUntil[host] ?? now)
+        if !image {
+            let interval = max(1 / mode.perSecond, sourceInterval[host] ?? 0)
+            start = max(start, nextSlot[host] ?? now)
+            nextSlot[host] = start.addingTimeInterval(interval)
+        }
         let delay = start.timeIntervalSince(now)
         if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
     }
 
-    func release(_ host: String) {
-        if let count = active[host], count > 0 { active[host] = count - 1 }
-        if var queue = waiting[host], !queue.isEmpty {
+    func release(_ host: String, image: Bool = false) {
+        let key = image ? host + "#img" : host
+        if let count = active[key], count > 0 { active[key] = count - 1 }
+        if var queue = waiting[key], !queue.isEmpty {
             let next = queue.removeFirst()
-            waiting[host] = queue
+            waiting[key] = queue
             next.resume()
         }
     }

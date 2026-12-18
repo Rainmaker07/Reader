@@ -70,18 +70,27 @@ struct GlobalSearchView: View {
         let sources = manager.browsableSources
         pending = Set(sources.map(\.info.id))
         task = Task {
+            // Saved results from the last visit appear straight away while fresh ones load.
+            for source in sources {
+                let key = SearchCache.key(source: source.info.id, query: q, listing: nil, filters: FilterSelection(), page: 1)
+                if let cached = await SearchCache.shared.get(key), !Task.isCancelled { results[source.info.id] = cached.items }
+            }
             await withTaskGroup(of: (String, Result<[Manga], Error>).self) { group in
                 for source in sources {
                     group.addTask {
-                        do { return (source.info.id, .success(try await source.search(query: q, page: 1, next: nil).items)) }
-                        catch { return (source.info.id, .failure(error)) }
+                        do {
+                            let found = try await source.search(query: q, page: 1, next: nil)
+                            let key = SearchCache.key(source: source.info.id, query: q, listing: nil, filters: FilterSelection(), page: 1)
+                            await SearchCache.shared.set(key, items: found.items, hasMore: found.hasMore, next: found.next)
+                            return (source.info.id, .success(found.items))
+                        } catch { return (source.info.id, .failure(error)) }
                     }
                 }
                 for await (id, result) in group {
                     guard !Task.isCancelled else { return }
                     switch result {
                     case .success(let items): results[id] = items
-                    case .failure(let error): errors[id] = error.localizedDescription
+                    case .failure(let error): if (results[id] ?? []).isEmpty { errors[id] = error.localizedDescription }
                     }
                     pending.remove(id)
                 }

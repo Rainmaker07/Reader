@@ -4,7 +4,7 @@ import Foundation
 final class MangaDexSource: MangaSource, @unchecked Sendable {
     static let sourceId = "mangadex"
     private let api = URL(string: "https://api.mangadex.org")!
-    private let pageSize = 30
+    private let pageSize = 24
 
     let info = SourceInfo(
         id: MangaDexSource.sourceId, name: "MangaDex", version: "1.0", language: "en",
@@ -32,8 +32,8 @@ final class MangaDexSource: MangaSource, @unchecked Sendable {
         var items: [URLQueryItem] = [
             .init(name: "limit", value: "\(pageSize)"),
             .init(name: "offset", value: "\((page - 1) * pageSize)"),
+            // Lists only show the cover and title, so the author lookup waits for the details page.
             .init(name: "includes[]", value: "cover_art"),
-            .init(name: "includes[]", value: "author"),
             .init(name: "hasAvailableChapters", value: "true"),
             .init(name: "availableTranslatedLanguage[]", value: language),
         ] + ratings

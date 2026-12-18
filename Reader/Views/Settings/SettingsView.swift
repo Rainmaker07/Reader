@@ -97,9 +97,10 @@ struct SettingsView: View {
             }
 
             Section("Storage") {
-                Button("Clear Image Cache") {
+                Button("Clear Image & Search Cache") {
                     Task {
                         await ImageLoader.shared.clearMemory()
+                        await SearchCache.shared.clear()
                         HTTP.session.configuration.urlCache?.removeAllCachedResponses()
                         try? FileManager.default.removeItem(at: LocalSource.coverCache)
                         cacheCleared = true

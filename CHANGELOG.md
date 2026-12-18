@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.6]
+
+### Changed
+- Faster search and browsing for every source: the first page of recent searches and listings now appears instantly from the last visit while a fresh copy loads.
+- Cover thumbnails and reader pages no longer wait in the request queue with API calls, so covers appear much sooner. Covers already seen show on the first frame.
+- MangaDex search asks for less data (no author lookup, 24 results per page).
+- "Clear Image Cache" in Settings now also clears saved search results.
+
 ## [0.1.5]
 
 ### Added
