@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.12]
+
+### Fixed
+- WordPress "Madara" sources whose site has closed the old `admin-ajax.php` chapter list (it answers HTTP 400 with `0`, e.g. ManhwaClub) now load chapters: the app looks up the manga's page and reads its `ajax/chapters/` list instead, or the chapters in the page itself.
+
 ## [0.1.11]
 
 ### Fixed

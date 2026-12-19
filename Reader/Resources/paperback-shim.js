@@ -162,6 +162,38 @@
     __native.fetch(id, JSON.stringify(req));
   });
 
+  // WordPress "Madara" sites: many have closed the old admin-ajax `manga_get_chapters` action, which
+  // answers HTTP 400 with the body "0". The site still lists chapters at `<manga page>/ajax/chapters/`
+  // (or in the manga page itself), and the extension's own parser reads that HTML just the same.
+  const madaraChapterFallback = async (req, raw) => {
+    try {
+      if (raw.status !== 400 || String(raw.text).trim() !== '0') return null;
+      if (String(req.method).toUpperCase() !== 'POST' || !/\/wp-admin\/admin-ajax\.php/.test(req.url)) return null;
+      const m = /(?:^|&)action=manga_get_chapters(?:&|$)/.test(req.body || '') && /(?:^|&)manga=(\d+)/.exec(req.body || '');
+      if (!m) return null;
+      const origin = req.url.replace(/\/wp-admin\/.*$/, '');
+      const base = Object.assign({}, req.headers || {});
+      Object.keys(base).forEach((k) => { if (k.toLowerCase() === 'content-type') delete base[k]; });
+      // `/?p=<id>` redirects to the manga's real page, which tells us its address.
+      const page = await nativeFetch({ url: origin + '/?p=' + m[1], method: 'GET', headers: base });
+      if (page.status < 200 || page.status >= 300 || !page.url || page.url.indexOf('?p=') >= 0) return null;
+      const pageUrl = page.url.replace(/[?#].*$/, '').replace(/\/?$/, '/');
+      const ajax = await nativeFetch({
+        url: pageUrl + 'ajax/chapters/', method: 'POST',
+        headers: Object.assign({}, base, { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' }),
+        body: '',
+      });
+      const looksRight = (r) => r.status >= 200 && r.status < 300 && /wp-manga-chapter|chapter/i.test(r.text || '');
+      if (looksRight(ajax)) return ajax;
+      return looksRight(page) ? page : null; // some sites list the chapters right in the manga page
+    } catch (e) { return null; }
+  };
+
+  const fetchWithFallbacks = async (req) => {
+    const raw = await nativeFetch(req);
+    return (await madaraChapterFallback(req, raw)) || raw;
+  };
+
   const b64ToBytes = (b64) => binaryToBytes(g.atob(b64 || ''));
   const makeRawData = (bytes) => {
     const raw = bytes;
@@ -220,7 +252,7 @@
       mgr.schedule = async (request, retry) => {
         let req = request;
         if (mgr.interceptor && mgr.interceptor.interceptRequest) req = await mgr.interceptor.interceptRequest(req);
-        const raw = await nativeFetch(toNativeRequest(req));
+        const raw = await fetchWithFallbacks(toNativeRequest(req));
         const bytes = b64ToBytes(raw.base64);
         let response = { data: raw.text, rawData: makeRawData(bytes), status: raw.status, headers: raw.headers, request: req, url: raw.url };
         if (mgr.interceptor && mgr.interceptor.interceptResponse) response = await mgr.interceptor.interceptResponse(response);
@@ -284,7 +316,7 @@
     scheduleRequest: async (request) => {
       let req = request;
       for (const it of interceptors.values()) { const f = resolveSelector(it.req); if (f) req = await f(req); }
-      const raw = await nativeFetch(toNativeRequest(req));
+      const raw = await fetchWithFallbacks(toNativeRequest(req));
       let buffer = b64ToBytes(raw.base64).buffer;
       const response = { url: raw.url, headers: raw.headers, status: raw.status, mimeType: raw.mimeType, cookies: [] };
       for (const it of interceptors.values()) { const f = resolveSelector(it.res); if (f) buffer = await f(req, response, buffer); }
