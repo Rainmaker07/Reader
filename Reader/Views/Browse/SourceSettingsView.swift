@@ -38,6 +38,8 @@ struct SourceSettingsView: View {
     @State private var cookiesCleared = false
     @State private var confirmReset = false
     @State private var confirmUninstall = false
+    /// A Paperback extension's own settings, when it has any.
+    @State private var paperbackForm: PaperbackForm?
 
     private var installed: InstalledExtension? {
         manager.installed.first { $0.info.id == source.info.id && $0.info.kind == source.info.kind }
@@ -66,6 +68,18 @@ struct SourceSettingsView: View {
 
             if let settings = source.settings, let model {
                 SettingSections(items: settings.items, model: model)
+            }
+
+            if let paperback = source as? PaperbackSource, let paperbackForm {
+                Section {
+                    NavigationLink {
+                        PaperbackFormView(source: paperback, title: "Extension Settings", form: paperbackForm)
+                    } label: {
+                        Label("Extension Settings", systemImage: "slider.horizontal.3")
+                    }
+                } footer: {
+                    Text("Options this extension provides itself.")
+                }
             }
 
             if let website = SiteMemory.website(for: source.info) {
@@ -117,6 +131,10 @@ struct SourceSettingsView: View {
         }
         .task {
             if model == nil, let settings = source.settings { model = SettingsModel(store: settings.store) }
+            if let paperback = source as? PaperbackSource {
+                let loaded = try? await paperback.settingsForm(ref: nil, fresh: true)
+                paperbackForm = (loaded?.isEmpty ?? true) ? nil : loaded
+            }
         }
     }
 }

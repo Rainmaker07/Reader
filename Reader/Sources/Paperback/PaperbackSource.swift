@@ -136,6 +136,21 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
         }
     }
 
+    // MARK: Settings
+
+    /// The extension's own settings screen (0.9 `getSettingsForm`, 0.8 `getSourceMenu`). `ref` rebuilds a form
+    /// that was returned earlier; `fresh` starts over from the extension.
+    func settingsForm(ref: String?, fresh: Bool) async throws -> PaperbackForm {
+        try await waitReady()
+        return try await runtime.decode(PaperbackForm.self, "settingsForm", [ref, fresh])
+    }
+
+    /// Runs a row's callback with its new value (nothing for buttons).
+    func settingsAct(_ ref: String, _ value: Any?) async throws {
+        try await waitReady()
+        _ = try await runtime.invoke("settingsAct", [ref, value])
+    }
+
     func imageHeaders(for url: URL) async -> [String: String] {
         let host = url.host() ?? ""
         if let cached = lock.withLock({ headerCache[host] }) { return cached }

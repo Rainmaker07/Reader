@@ -121,3 +121,22 @@ final class ChallengeDetectionTests: XCTestCase {
         XCTAssertFalse(Cloudflare.isChallenge(response(403, "{\"error\":\"forbidden\"}", headers: ["Content-Type": "application/json"])))
     }
 }
+
+final class PaperbackFormTests: XCTestCase {
+    func testDecodesNestedForm() throws {
+        let json = """
+        {"ref":"r1","sections":[{"id":"a","header":"General","rows":[
+          {"id":"t","kind":"toggle","title":"Use IDs","flag":true,"ref":"r2"},
+          {"id":"s","kind":"select","title":"Language","selected":["en"],"multi":false,
+           "options":[{"id":"en","title":"English"},{"id":"fr","title":"Français"}],"ref":"r3"},
+          {"id":"n","kind":"nav","title":"More","formRef":"r4"}
+        ]}]}
+        """
+        let form = try JSONDecoder().decode(PaperbackForm.self, from: Data(json.utf8))
+        XCTAssertFalse(form.isEmpty)
+        XCTAssertEqual(form.sections[0].rows[0].flag, true)
+        XCTAssertEqual(form.sections[0].rows[1].options?.map(\.title), ["English", "Français"])
+        XCTAssertEqual(form.sections[0].rows[2].formRef, "r4")
+        XCTAssertTrue(try JSONDecoder().decode(PaperbackForm.self, from: Data(#"{"sections":[]}"#.utf8)).isEmpty)
+    }
+}

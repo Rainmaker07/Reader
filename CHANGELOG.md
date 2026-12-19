@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.0]
+
+### Added
+- Paperback extensions now have their settings screen. Source Settings shows an "Extension Settings" page for extensions that provide one (0.9 settings forms and 0.8 source menus): toggles, pickers, text fields, steppers, buttons, links and nested pages. Changes are handed straight to the extension, which keeps the values itself.
+
 ## [0.1.12]
 
 ### Fixed

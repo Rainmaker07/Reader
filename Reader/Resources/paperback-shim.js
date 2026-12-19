@@ -272,6 +272,18 @@
     createPagedResults: (info) => Object.assign({ results: [] }, info),
     createDUIBinding: (info) => info,
   };
+  // 0.8 settings menus are built from `createDUI…` calls; tag each one so the native screen knows what it is.
+  const duiTypes = {
+    createDUISection: 'section', createDUISwitch: 'switch', createDUISelect: 'select', createDUIInputField: 'input',
+    createDUISecureInputField: 'secure', createDUIStepper: 'stepper', createDUILabel: 'label',
+    createDUIMultilineLabel: 'label', createDUIButton: 'button', createDUINavigationButton: 'nav',
+    createDUIForm: 'form', createDUILink: 'link', createDUIOAuthButton: 'label',
+  };
+  Object.keys(duiTypes).forEach((name) => {
+    const make = (info) => Object.assign({}, info, { __dui: duiTypes[name] });
+    AppBase[name] = make;
+    if (typeof g[name] === 'undefined') g[name] = make; // 0.6 extensions call these as globals
+  });
   g.App = new Proxy(AppBase, {
     get: (t, k) => (k in t ? t[k] : (typeof k === 'string' && k.startsWith('create') ? identity : undefined)),
   });
@@ -309,6 +321,7 @@
     unregisterDiscoverSection: (id) => { const i = discoverSections.findIndex((d) => d.section.id === id); if (i >= 0) discoverSections.splice(i, 1); },
     registeredDiscoverSections: () => discoverSections.map((d) => d.section),
     invalidateDiscoverSections: () => {},
+    formDidChange: () => {}, // the native settings screen reloads itself after every change
     registerInterceptor: (id, req, res) => { interceptors.set(id, { req, res }); },
     unregisterInterceptor: (id) => { interceptors.delete(id); },
     setRedirectHandler: () => {},
@@ -504,6 +517,158 @@
     const s = api.source;
     if (typeof s.saveCloudflareBypassCookies === 'function') await s.saveCloudflareBypassCookies(cookies);
     return true;
+  };
+
+  // ---------- settings screens ----------
+  // Both API generations describe settings as nested sections of rows (1.0 `getSettingsForm`, 0.8
+  // `getSourceMenu`). Flatten either into one JSON shape for the native screen. Callbacks stay here under
+  // short references; live form objects stay too, so a nested form keeps its state while it is edited.
+  const forms = new Map();
+  const actions = new Map();
+  let refSeq = 1;
+  const newRef = (fn) => { const r = 'r' + refSeq++; actions.set(r, fn); return r; };
+  const str = (v) => (v === undefined || v === null ? '' : String(v));
+  const optStr = (v) => (v === undefined || v === null || v === '' ? undefined : String(v));
+  const asList = (v) => (Array.isArray(v) ? v.map(String) : v === undefined || v === null || v === '' ? [] : [String(v)]);
+  const num = (...vs) => { for (const v of vs) if (typeof v === 'number' && isFinite(v)) return v; return undefined; };
+  const callFn = async (f, ...a) => (typeof f === 'function' ? f(...a) : undefined);
+
+  // A nested page is only built when it is opened (some pages fetch data to fill themselves in).
+  const lazyForm = (f) => { const ref = newRef(null); forms.set(ref, f); return ref; };
+
+  // 1.0: rows are plain objects with a `type`.
+  const row10 = async (row) => {
+    const out = { id: str(row.id), kind: 'label', title: str(row.title), subtitle: optStr(row.subtitle) };
+    switch (row.type) {
+      case 'toggleRow':
+        Object.assign(out, { kind: 'toggle', flag: !!row.value, ref: newRef((v) => callFn(row.onValueChange, !!v)) });
+        break;
+      case 'inputRow': case 'secureInputRow':
+        Object.assign(out, { kind: 'text', text: str(row.value), secure: row.type === 'secureInputRow',
+                             ref: newRef((v) => callFn(row.onValueChange, str(v))) });
+        break;
+      case 'selectRow': case 'menuRow': {
+        const options = (row.options || []).map((o) => ({ id: str(o.id), title: str(o.title !== undefined ? o.title : o.id) }));
+        const asArray = row.type === 'selectRow' || Array.isArray(row.value);
+        const max = num(row.maxItemCount);
+        Object.assign(out, { kind: 'select', options, selected: asList(row.value), multi: max !== undefined && max > 1,
+                             ref: newRef((v) => callFn(row.onValueChange, asArray ? asList(v) : asList(v)[0])) });
+        break;
+      }
+      case 'stepperRow':
+        Object.assign(out, { kind: 'stepper', number: num(row.value) || 0, min: num(row.minValue, row.min),
+                             max: num(row.maxValue, row.max), step: num(row.stepValue, row.step) || 1,
+                             ref: newRef((v) => callFn(row.onValueChange, Number(v))) });
+        break;
+      case 'buttonRow':
+        Object.assign(out, { kind: 'button', ref: newRef(() => callFn(row.onSelect)) });
+        break;
+      case 'navigationRow':
+        if (row.form) Object.assign(out, { kind: 'nav', text: optStr(row.value), formRef: lazyForm(row.form) });
+        else Object.assign(out, { text: optStr(row.value) });
+        break;
+      default: // labelRow and anything newer
+        Object.assign(out, { text: optStr(row.value) });
+        if (typeof row.onSelect === 'function') out.ref = newRef(() => callFn(row.onSelect));
+    }
+    return out;
+  };
+
+  const form10 = async (f) => {
+    const ref = newRef(null);
+    forms.set(ref, f);
+    const raw = (await f.getSections()) || [];
+    const sections = [];
+    for (let i = 0; i < raw.length; i++) {
+      const sec = raw[i];
+      if (!sec || sec.isHidden) continue;
+      const rows = [];
+      for (const r of sec.items || []) { if (r && !r.isHidden) rows.push(await row10(r)); }
+      sections.push({ id: str(sec.id || i), header: optStr(sec.header), footer: optStr(sec.footer), rows });
+    }
+    const out = { ref, title: optStr(f.title), sections };
+    // Some forms collect edits and only apply them when the user confirms.
+    if (f.requiresExplicitSubmission && typeof f.formDidSubmit === 'function') out.submitRef = newRef(() => f.formDidSubmit());
+    return out;
+  };
+
+  // 0.8: rows carry a `__dui` tag, and values live behind get/set bindings.
+  const bindGet = async (b) => { try { return b && typeof b.get === 'function' ? await b.get() : undefined; } catch (e) { return undefined; } };
+  const bindSet = (b, v) => (b && typeof b.set === 'function' ? b.set(v) : undefined);
+  const listOf = async (v) => (typeof v === 'function' ? await v() : v) || [];
+
+  const row8 = async (row) => {
+    const out = { id: str(row.id), kind: 'label', title: str(row.label), subtitle: undefined };
+    switch (row.__dui) {
+      case 'switch':
+        Object.assign(out, { kind: 'toggle', flag: !!(await bindGet(row.value)), ref: newRef((v) => bindSet(row.value, !!v)) });
+        break;
+      case 'input': case 'secure':
+        Object.assign(out, { kind: 'text', text: str(await bindGet(row.value)), secure: row.__dui === 'secure',
+                             ref: newRef((v) => bindSet(row.value, str(v))) });
+        break;
+      case 'select': {
+        const ids = (row.options || []).map(String);
+        const labels = row.labels || ids;
+        const options = ids.map((id, i) => ({ id, title: str(labels[i] !== undefined ? labels[i] : id) }));
+        Object.assign(out, { kind: 'select', options, selected: asList(await bindGet(row.value)), multi: !!row.allowsMultiselect,
+                             ref: newRef((v) => bindSet(row.value, asList(v))) });
+        break;
+      }
+      case 'stepper':
+        Object.assign(out, { kind: 'stepper', number: num(await bindGet(row.value)) || 0, min: num(row.min), max: num(row.max),
+                             step: num(row.step) || 1, ref: newRef((v) => bindSet(row.value, Number(v))) });
+        break;
+      case 'button':
+        Object.assign(out, { kind: 'button', ref: newRef(() => callFn(row.onTap)) });
+        break;
+      case 'nav':
+        if (row.form) Object.assign(out, { kind: 'nav', formRef: lazyForm(row.form) });
+        break;
+      case 'link':
+        Object.assign(out, { kind: 'link', url: optStr(row.value) });
+        break;
+      default:
+        Object.assign(out, { text: optStr(typeof row.value === 'object' ? undefined : row.value) });
+    }
+    return out;
+  };
+
+  const section8 = async (sec, index) => {
+    if (!sec || sec.isHidden) return null;
+    const rows = [];
+    for (const r of await listOf(sec.rows)) { if (r && !r.isHidden) rows.push(await row8(r)); }
+    return { id: str(sec.id || index), header: optStr(sec.header), footer: optStr(sec.footer), rows };
+  };
+
+  const form8 = async (f) => {
+    const ref = newRef(null);
+    forms.set(ref, f);
+    const sections = [];
+    const raw = await listOf(f.sections);
+    for (let i = 0; i < raw.length; i++) { const s = await section8(raw[i], i); if (s) sections.push(s); }
+    return { ref, title: optStr(f.title), sections };
+  };
+
+  // Builds (or, given a reference, rebuilds) a settings screen. `fresh` forgets every earlier one.
+  api.settingsForm = async function (ref, fresh) {
+    const s = api.source;
+    if (fresh) { forms.clear(); actions.clear(); }
+    let f = ref ? forms.get(ref) : null;
+    if (f) return api.generation === 10 ? form10(f) : form8(f);
+    if (api.generation === 10 && typeof s.getSettingsForm === 'function') return form10(await s.getSettingsForm());
+    if (api.generation !== 10 && typeof s.getSourceMenu === 'function') {
+      const menu = await s.getSourceMenu();
+      return form8({ title: menu && menu.header, sections: menu ? [menu] : [] });
+    }
+    return { sections: [] };
+  };
+
+  // Runs a row's callback: a toggle flips, a button is pressed, a form is submitted.
+  api.settingsAct = async function (ref, value) {
+    const fn = actions.get(ref);
+    if (fn) await fn(value);
+    return null;
   };
 
   // Entry point used by Swift: always reports through __native.result.
