@@ -8,6 +8,8 @@ struct GlobalSearchView: View {
     @State private var errors: [String: String] = [:]
     @State private var pending: Set<String> = []
     @State private var task: Task<Void, Never>?
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         ScrollView {
@@ -27,7 +29,14 @@ struct GlobalSearchView: View {
             .padding(.vertical)
         }
         .navigationTitle("Search")
-        .searchable(text: $query, prompt: "Titles")
+        .searchable(text: $query, isPresented: $searching, prompt: "Titles")
+        .searchFocused($searchFocused)
+        .task {
+            // Open the search field with the keyboard as soon as the tab is shown.
+            try? await Task.sleep(for: .milliseconds(250))
+            searching = true
+            searchFocused = true
+        }
         .onSubmit(of: .search) { run() }
         .mangaNavigation()
     }

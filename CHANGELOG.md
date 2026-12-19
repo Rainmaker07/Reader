@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.9]
+
+### Changed
+- The Search tab opens with the search field active and the keyboard up.
+
 ## [0.1.8]
 
 ### Added
