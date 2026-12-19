@@ -594,8 +594,16 @@ final class AidokuNextRuntime: @unchecked Sendable {
                 do {
                     r.response = try await HTTP.send(req, minInterval: minInterval)
                     r.failed = false
+                    if let sourceId, let response = r.response {
+                        RequestLog.shared.add(sourceId, method: r.method, url: urlString, status: response.status,
+                                              body: r.body.map { String(decoding: $0, as: UTF8.self) }, response: response.text)
+                    }
                 } catch {
                     r.failed = true
+                    if let sourceId {
+                        RequestLog.shared.add(sourceId, method: r.method, url: urlString, status: nil, body: nil,
+                                              response: nil, error: error.localizedDescription)
+                    }
                 }
                 group.leave()
             }

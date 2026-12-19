@@ -495,8 +495,14 @@ final class AidokuRuntime: @unchecked Sendable {
         urlRequest.httpMethod = request.method
         request.headers.forEach { urlRequest.setValue($1, forHTTPHeaderField: $0) }
         urlRequest.httpBody = request.body
-        if case .success(let response) = HTTP.sendBlocking(urlRequest) {
+        switch HTTP.sendBlocking(urlRequest) {
+        case .success(let response):
             request.response = response
+            RequestLog.shared.add(sourceId, method: request.method, url: request.url, status: response.status,
+                                  body: request.body.map { String(decoding: $0, as: UTF8.self) }, response: response.text)
+        case .failure(let error):
+            RequestLog.shared.add(sourceId, method: request.method, url: request.url, status: nil, body: nil,
+                                  response: nil, error: error.localizedDescription)
         }
     }
 

@@ -2,6 +2,9 @@
 
 ## [0.1.10]
 
+### Added
+- Source Settings has a Request Log: the latest requests a source made, what it sent and what the site answered (kept in memory only, no headers or cookies), with a Copy All button for bug reports.
+
 ### Fixed
 - "Open Website" and "Clear Cookies for This Site" now work for sources that don't list a website: Reader remembers the first site each source contacts. (The button appears after the source has made a request once.)
 

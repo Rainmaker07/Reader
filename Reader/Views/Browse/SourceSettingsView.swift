@@ -86,6 +86,16 @@ struct SourceSettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    RequestLogView(sourceId: source.info.id, name: source.info.name)
+                } label: {
+                    Label("Request Log", systemImage: "list.bullet.rectangle")
+                }
+            } footer: {
+                Text("The latest requests this source made. Useful when it fails; kept only until you close the app.")
+            }
+
+            Section {
                 if model != nil {
                     Button("Reset Source Settings", systemImage: "arrow.counterclockwise", role: .destructive) { confirmReset = true }
                 }
@@ -389,4 +399,66 @@ private struct EditableListView: View {
 
 extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}
+
+/// The latest requests a source made and what came back, to see why one fails.
+struct RequestLogView: View {
+    let sourceId: String
+    let name: String
+    @State private var entries: [RequestLog.Entry] = []
+
+    var body: some View {
+        List {
+            if entries.isEmpty {
+                ContentUnavailableView("No Requests Yet", systemImage: "list.bullet.rectangle",
+                                       description: Text("Use the source, then come back here."))
+            }
+            ForEach(entries) { entry in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(entry.method).font(.caption.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.fill.tertiary, in: .capsule)
+                        if let status = entry.status {
+                            Text("\(status)").font(.caption.weight(.semibold))
+                                .foregroundStyle((200..<300).contains(status) ? Color.green : Color.red)
+                        } else {
+                            Text("Failed").font(.caption.weight(.semibold)).foregroundStyle(.red)
+                        }
+                        Spacer()
+                        Text(entry.date, style: .time).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(entry.url).font(.footnote).lineLimit(3)
+                    if let body = entry.requestBody { detail("Sent", body) }
+                    if let error = entry.error { detail("Error", error) }
+                    if let response = entry.response { detail("Got", response) }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .navigationTitle("Request Log")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("More", systemImage: "ellipsis") {
+                    Button("Refresh", systemImage: "arrow.clockwise") { reload() }
+                    Button("Copy All", systemImage: "doc.on.doc") { UIPasteboard.general.string = RequestLog.shared.text(for: sourceId) }
+                        .disabled(entries.isEmpty)
+                    Button("Clear", systemImage: "trash", role: .destructive) {
+                        RequestLog.shared.clear(sourceId)
+                        reload()
+                    }
+                }
+            }
+        }
+        .onAppear(perform: reload)
+    }
+
+    private func detail(_ label: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Text(text).font(.system(.caption, design: .monospaced)).lineLimit(6)
+        }
+    }
+
+    private func reload() { entries = RequestLog.shared.entries(for: sourceId) }
 }

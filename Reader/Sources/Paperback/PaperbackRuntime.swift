@@ -147,6 +147,8 @@ final class PaperbackRuntime: @unchecked Sendable {
                 if let body = req.body { request.httpBody = Data(body.utf8) }
                 if let b64 = req.bodyBase64 { request.httpBody = Data(base64Encoded: b64) }
                 let response = try await HTTP.send(request)
+                RequestLog.shared.add(self.sourceId, method: req.method, url: req.url, status: response.status,
+                                      body: req.body, response: response.text)
                 let object: [String: Any] = [
                     "status": response.status,
                     "headers": response.headers,
@@ -159,6 +161,8 @@ final class PaperbackRuntime: @unchecked Sendable {
             } catch {
                 ok = false
                 payload = error.localizedDescription
+                RequestLog.shared.add(self.sourceId, method: "?", url: json.prefix(200).description, status: nil, body: nil,
+                                      response: nil, error: error.localizedDescription)
             }
             self.queue.async {
                 _ = self.context.objectForKeyedSubscript("__pb_settle")?.call(withArguments: [requestId, ok, payload])
