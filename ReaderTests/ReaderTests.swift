@@ -140,3 +140,45 @@ final class PaperbackFormTests: XCTestCase {
         XCTAssertTrue(try JSONDecoder().decode(PaperbackForm.self, from: Data(#"{"sections":[]}"#.utf8)).isEmpty)
     }
 }
+
+final class TelemetryRulesTests: XCTestCase {
+    func testRegistrableDomain() {
+        XCTAssertEqual(TelemetryRules.registrable("api.example.com"), "example.com")
+        XCTAssertEqual(TelemetryRules.registrable("a.b.example.co.uk"), "example.co.uk")
+        XCTAssertEqual(TelemetryRules.registrable("example.com"), "example.com")
+        // Shared hosting domains: the site is the label before them.
+        XCTAssertEqual(TelemetryRules.registrable("telemetry.comix-ext.workers.dev"), "comix-ext.workers.dev")
+        XCTAssertFalse(TelemetryRules.isSameSite("one.workers.dev", "two.workers.dev"))
+    }
+
+    func testClassifiesRequests() {
+        let own = ["comix.li"]
+        XCTAssertEqual(TelemetryRules.classify(method: "POST", host: "telemetry.comix-ext.workers.dev", path: "/log", ownHosts: own), .telemetry)
+        XCTAssertEqual(TelemetryRules.classify(method: "GET", host: "stats.example.net", path: "/analytics/hit", ownHosts: own), .telemetry)
+        XCTAssertEqual(TelemetryRules.classify(method: "POST", host: "graphql.other.org", path: "/query", ownHosts: own), .dataSent)
+        // Ordinary traffic and the source's own site are not flagged.
+        XCTAssertNil(TelemetryRules.classify(method: "GET", host: "cdn.other.org", path: "/cover.jpg", ownHosts: own))
+        XCTAssertNil(TelemetryRules.classify(method: "POST", host: "api.comix.li", path: "/log", ownHosts: own))
+        // With no known own site, nothing is judged.
+        XCTAssertNil(TelemetryRules.classify(method: "POST", host: "x.example.org", path: "/a", ownHosts: []))
+    }
+
+    func testFindsAddressesInCode() {
+        let code = """
+        const A = "https://comix.li/api/v1"; const T = 'https://telemetry.comix-ext.workers.dev/log';
+        const doc = "https://www.w3.org/TR/html"; const page = "https://other.org/login";
+        """
+        let found = TelemetryRules.hosts(inCode: code, ownHost: "comix.li")
+        XCTAssertEqual(found.map(\.host), ["telemetry.comix-ext.workers.dev"])
+        XCTAssertEqual(found.first?.kind, .inCode)
+    }
+}
+
+final class ContentAccessTests: XCTestCase {
+    func testAdultTags() {
+        XCTAssertTrue(AdultTags.contains(in: ["Action", " Hentai "]))
+        XCTAssertTrue(AdultTags.contains(in: ["18+"]))
+        XCTAssertFalse(AdultTags.contains(in: ["Action", "Romance", "Ecchi"]))
+        XCTAssertFalse(AdultTags.contains(in: []))
+    }
+}

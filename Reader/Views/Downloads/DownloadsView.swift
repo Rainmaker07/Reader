@@ -12,8 +12,15 @@ struct DownloadsView: View {
         let records: [DownloadManager.Record]
     }
 
+    private let access = ContentAccess.shared
+
+    /// A queued or failed chapter's id starts with its source id (`source|manga|chapter`).
+    private func isVisible(id: String) -> Bool {
+        access.allows(sourceId: String(id.split(separator: "|").first ?? ""))
+    }
+
     private var groups: [MangaGroup] {
-        Dictionary(grouping: downloads.records.values, by: \.mangaKey)
+        Dictionary(grouping: downloads.records.values.filter { access.allows($0) }, by: \.mangaKey)
             .map { key, records in
                 MangaGroup(id: key, title: records.first?.mangaTitle ?? key,
                       records: records.sorted { ($0.chapterNumber ?? 0, $0.completedAt) > ($1.chapterNumber ?? 0, $1.completedAt) })
@@ -21,7 +28,7 @@ struct DownloadsView: View {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    private var activeIds: [String] { downloads.progress.keys.sorted() }
+    private var activeIds: [String] { downloads.progress.keys.filter { isVisible(id: $0) }.sorted() }
 
     var body: some View {
         List {
@@ -55,7 +62,7 @@ struct DownloadsView: View {
 
             if !downloads.errors.isEmpty {
                 Section("Failed") {
-                    ForEach(downloads.errors.keys.sorted(), id: \.self) { id in
+                    ForEach(downloads.errors.keys.filter { isVisible(id: $0) }.sorted(), id: \.self) { id in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(downloads.titles[id] ?? id).lineLimit(2)
                             Text(downloads.errors[id] ?? "").font(.caption).foregroundStyle(.red)
@@ -103,8 +110,11 @@ struct DownloadsView: View {
 
             Section {
                 Toggle("Delete After Reading", isOn: $deleteAfterRead)
-                LabeledContent("Storage Used", value: ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))
-                if !downloads.records.isEmpty {
+                if !access.restricted {
+                    LabeledContent("Storage Used", value: ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))
+                }
+                // "Delete All" would also remove downloads this profile can't see.
+                if !access.restricted, !downloads.records.isEmpty {
                     Button("Delete All Downloads", role: .destructive) { confirmDeleteAll = true }
                 }
             } footer: {
@@ -113,7 +123,7 @@ struct DownloadsView: View {
         }
         .navigationTitle("Downloads")
         .overlay {
-            if downloads.records.isEmpty && activeIds.isEmpty && downloads.errors.isEmpty {
+            if groups.isEmpty && activeIds.isEmpty && downloads.errors.keys.allSatisfy({ !isVisible(id: $0) }) {
                 ContentUnavailableView {
                     Label("No Downloads", systemImage: "arrow.down.circle")
                 } description: {

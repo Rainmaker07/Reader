@@ -5,6 +5,7 @@ struct GlobalSearchView: View {
     @Environment(SourceManager.self) private var manager
     @State private var query = ""
     @State private var results: [String: [Manga]] = [:]
+    private let access = ContentAccess.shared
     @State private var errors: [String: String] = [:]
     @State private var pending: Set<String> = []
     @State private var task: Task<Void, Never>?
@@ -56,7 +57,7 @@ struct GlobalSearchView: View {
             } else {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
-                        ForEach(results[id] ?? [], id: \.id) { manga in
+                        ForEach((results[id] ?? []).filter { access.allows($0) }, id: \.id) { manga in
                             NavigationLink(value: manga) {
                                 CoverCard(title: manga.title, coverURL: manga.coverURL, sourceId: id)
                                     .frame(width: 112)

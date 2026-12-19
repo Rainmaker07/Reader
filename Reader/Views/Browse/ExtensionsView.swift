@@ -9,6 +9,7 @@ struct ExtensionsView: View {
     @State private var alert: String?
     @State private var importingFile = false
     @AppStorage("content.showAdult") private var showAdult = false
+    private let access = ContentAccess.shared
 
     var body: some View {
         List {
@@ -32,15 +33,17 @@ struct ExtensionsView: View {
                 Text("Reader includes no third-party sources. Add a Paperback (versioning.json) or Aidoku (index.min.json) repository you trust. Only use sources you have the rights to read.")
             }
 
-            if !manager.installed.isEmpty {
+            let installedList = manager.installed.filter { access.allows(sourceInfo: $0.info) }
+            if !installedList.isEmpty {
                 Section("Installed") {
-                    ForEach(manager.installed) { ext in
+                    ForEach(installedList) { ext in
                         HStack(spacing: 12) {
                             SourceIcon(info: ext.info, size: 32)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
                                     Text(ext.info.name)
                                     KindBadge(kind: ext.info.kind)
+                                    TelemetryBadge(sourceId: ext.info.id)
                                 }
                                 if let error = manager.loadErrors[ext.id] {
                                     Text(error).font(.caption).foregroundStyle(.red).lineLimit(3)
@@ -56,7 +59,7 @@ struct ExtensionsView: View {
                 }
             }
 
-            let available = manager.available.filter { showAdult || !$0.isNSFW }
+            let available = manager.available.filter { (showAdult && !access.restricted) || !$0.isNSFW }
             ForEach(manager.repositories) { repo in
                 let items = available.filter { $0.repository == repo.url }
                 if !items.isEmpty {

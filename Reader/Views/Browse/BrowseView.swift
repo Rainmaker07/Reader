@@ -56,6 +56,7 @@ struct BrowseView: View {
                         if let lang = source.info.language {
                             Text(lang.uppercased()).font(.caption2).foregroundStyle(.secondary)
                         }
+                        TelemetryBadge(sourceId: source.info.id)
                     }
                 }
             }
@@ -84,6 +85,10 @@ struct SourceView: View {
     @State private var selection = FilterSelection()
     @State private var showFilters = false
     @State private var generation = 0
+    private let access = ContentAccess.shared
+
+    /// Results without adult titles when the app was opened with the restricted passcode.
+    private var shown: [Manga] { access.restricted ? items.filter { access.allows($0) } : items }
 
     private let columns = [GridItem(.adaptive(minimum: 108, maximum: 180), spacing: 14)]
 
@@ -168,13 +173,13 @@ struct SourceView: View {
                 .padding(.horizontal)
             }
             LazyVGrid(columns: columns, spacing: 18) {
-                ForEach(Array(items.enumerated()), id: \.offset) { index, manga in
+                ForEach(Array(shown.enumerated()), id: \.offset) { index, manga in
                     NavigationLink(value: manga) {
                         CoverCard(title: manga.title, coverURL: manga.coverURL, sourceId: source.info.id)
                     }
                     .buttonStyle(.plain)
                     .onAppear {
-                        if index >= items.count - 6 { loadMore() }
+                        if index >= shown.count - 6 { loadMore() }
                     }
                 }
             }

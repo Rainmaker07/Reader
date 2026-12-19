@@ -9,6 +9,18 @@ struct HomeView: View {
     @State private var error: String?
     @State private var loading = false
     @Environment(\.openURL) private var openURL
+    private let access = ContentAccess.shared
+
+    /// Links to adult titles are dropped when the app was opened with the restricted passcode.
+    private func visible(_ links: [HomeLink]) -> [HomeLink] {
+        guard access.restricted else { return links }
+        return links.filter { link in
+            if case .manga(let manga) = link.action { return access.allows(manga) }
+            return true
+        }
+    }
+
+    private func visible(_ mangas: [Manga]) -> [Manga] { access.restricted ? mangas.filter { access.allows($0) } : mangas }
 
     var body: some View {
         ScrollView {
@@ -62,7 +74,7 @@ struct HomeView: View {
                 case .imageScroller(let links, _, _, _):
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
-                            ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                            ForEach(Array(visible(links).enumerated()), id: \.offset) { _, link in
                                 linkView(link) {
                                     RemoteImage(url: link.imageURL, sourceId: source.info.id, maxDimension: 900)
                                         .frame(width: 280, height: 160)
@@ -76,7 +88,7 @@ struct HomeView: View {
                 case .bigScroller(let mangas, _):
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 14) {
-                            ForEach(mangas) { manga in
+                            ForEach(visible(mangas)) { manga in
                                 NavigationLink(value: manga) { BigCard(manga: manga, sourceId: source.info.id) }
                                     .buttonStyle(.plain)
                             }
@@ -87,7 +99,7 @@ struct HomeView: View {
                 case .scroller(let links, _):
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 12) {
-                            ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                            ForEach(Array(visible(links).enumerated()), id: \.offset) { _, link in
                                 linkView(link) {
                                     CoverCard(title: link.title, coverURL: link.imageURL, sourceId: source.info.id, subtitle: link.subtitle)
                                         .frame(width: 118)
@@ -99,7 +111,7 @@ struct HomeView: View {
 
                 case .mangaList(let ranking, _, let links, _):
                     VStack(spacing: 0) {
-                        ForEach(Array(links.enumerated()), id: \.offset) { index, link in
+                        ForEach(Array(visible(links).enumerated()), id: \.offset) { index, link in
                             linkView(link) {
                                 HStack(spacing: 12) {
                                     if ranking {
@@ -126,7 +138,7 @@ struct HomeView: View {
 
                 case .mangaChapterList(_, let entries, _):
                     VStack(spacing: 0) {
-                        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                        ForEach(Array(entries.filter { access.allows($0.manga) }.enumerated()), id: \.offset) { _, entry in
                             NavigationLink(value: entry.manga) {
                                 HStack(spacing: 12) {
                                     RemoteImage(url: entry.manga.coverURL, sourceId: source.info.id, maxDimension: 200)
@@ -163,7 +175,7 @@ struct HomeView: View {
 
                 case .links(let links):
                     VStack(spacing: 0) {
-                        ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                        ForEach(Array(visible(links).enumerated()), id: \.offset) { _, link in
                             linkView(link) {
                                 HStack {
                                     Text(link.title)

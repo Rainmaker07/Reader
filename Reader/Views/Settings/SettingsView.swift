@@ -12,6 +12,8 @@ struct SettingsView: View {
     @AppStorage("network.rateLimit") private var rateMode: RateLimiter.Mode = .normal
     @Environment(\.modelContext) private var context
     @Environment(SourceManager.self) private var manager
+    /// With the restricted passcode, anything that could reveal or bypass the hidden content is left out.
+    private let access = ContentAccess.shared
     @State private var backupDocument: BackupDocument?
     @State private var exportingBackup = false
     @State private var importingBackup = false
@@ -62,25 +64,30 @@ struct SettingsView: View {
                 Text(rateMode.detail + " Reader also slows down by itself when a site answers \"too many requests\".")
             }
 
-            Section {
-                Button("Back Up Library…", systemImage: "square.and.arrow.up") {
-                    do {
-                        backupDocument = BackupDocument(data: try BackupManager.make(context: context, manager: manager))
-                        exportingBackup = true
-                    } catch { backupMessage = error.localizedDescription }
+            if !access.restricted {
+                Section {
+                    Button("Back Up Library…", systemImage: "square.and.arrow.up") {
+                        do {
+                            backupDocument = BackupDocument(data: try BackupManager.make(context: context, manager: manager))
+                            exportingBackup = true
+                        } catch { backupMessage = error.localizedDescription }
+                    }
+                    Button("Restore from Backup…", systemImage: "square.and.arrow.down") { importingBackup = true }
+                    if let backupMessage { Text(backupMessage).font(.footnote).foregroundStyle(.secondary) }
+                } header: {
+                    Text("Backup")
+                } footer: {
+                    Text("A backup holds your library, shelves, reading progress and the repositories and extensions you installed. Downloaded chapters are not included.")
                 }
-                Button("Restore from Backup…", systemImage: "square.and.arrow.down") { importingBackup = true }
-                if let backupMessage { Text(backupMessage).font(.footnote).foregroundStyle(.secondary) }
-            } header: {
-                Text("Backup")
-            } footer: {
-                Text("A backup holds your library, shelves, reading progress and the repositories and extensions you installed. Downloaded chapters are not included.")
+
             }
 
-            Section {
-                Toggle("Show 18+ Extensions", isOn: $showAdult)
-            } header: {
-                Text("Content")
+            if !access.restricted {
+                Section {
+                    Toggle("Show 18+ Extensions", isOn: $showAdult)
+                } header: {
+                    Text("Content")
+                }
             }
 
             Section("Storage") {
@@ -104,10 +111,12 @@ struct SettingsView: View {
             }
 
             Section {
-                NavigationLink {
-                    SecurityView()
-                } label: {
-                    Label("App Lock", systemImage: "lock")
+                if !access.restricted {
+                    NavigationLink {
+                        SecurityView()
+                    } label: {
+                        Label("App Lock", systemImage: "lock")
+                    }
                 }
                 NavigationLink("Privacy & Legal") { LegalView() }
                 LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1")

@@ -5,10 +5,15 @@ import Security
 import SwiftUI
 import UIKit
 
-/// Stores the passcode as a salted, repeatedly hashed value in the Keychain (never the passcode itself).
+/// Stores passcodes as salted, repeatedly hashed values in the Keychain (never the passcode itself).
+/// There are two slots: the main passcode opens everything, the restricted one opens the app without adult content.
 enum PasscodeStore {
+    enum Slot: String {
+        case full = "passcode"
+        case restricted = "passcode.restricted"
+    }
+
     private static let service = "io.github.rainmaker07.reader.lock"
-    private static let account = "passcode"
 
     private static func hash(_ pin: String, salt: Data) -> Data {
         var digest = Data(SHA256.hash(data: salt + Data(pin.utf8)))
@@ -16,30 +21,33 @@ enum PasscodeStore {
         return digest
     }
 
-    private static var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    private static func query(_ slot: Slot) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: slot.rawValue]
     }
 
-    static var exists: Bool {
-        var q = query
+    static func has(_ slot: Slot) -> Bool {
+        var q = query(slot)
         q[kSecReturnData as String] = false
         return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
     }
 
+    /// Whether the main passcode is set.
+    static var exists: Bool { has(.full) }
+
     @discardableResult
-    static func set(_ pin: String) -> Bool {
+    static func set(_ pin: String, slot: Slot = .full) -> Bool {
         var salt = Data(count: 16)
         let status = salt.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
         guard status == errSecSuccess else { return false }
-        SecItemDelete(query as CFDictionary)
-        var q = query
+        SecItemDelete(query(slot) as CFDictionary)
+        var q = query(slot)
         q[kSecValueData as String] = salt + hash(pin, salt: salt)
         q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
-    static func verify(_ pin: String) -> Bool {
-        var q = query
+    static func verify(_ pin: String, slot: Slot = .full) -> Bool {
+        var q = query(slot)
         q[kSecReturnData as String] = true
         var item: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data, data.count == 48 else { return false }
@@ -47,7 +55,7 @@ enum PasscodeStore {
         return hash(pin, salt: Data(salt)) == data.suffix(32)
     }
 
-    static func remove() { SecItemDelete(query as CFDictionary) }
+    static func remove(_ slot: Slot = .full) { SecItemDelete(query(slot) as CFDictionary) }
 }
 
 /// Locks the app behind Face ID, a passcode, or both.
@@ -55,6 +63,9 @@ enum PasscodeStore {
 /// - Face ID only / passcode only: that one unlocks the app.
 /// - Both turned on, mode "either": either one unlocks it.
 /// - Both turned on, mode "both": Face ID first, then the passcode.
+///
+/// A second, restricted passcode can be added. It opens the app with adult content hidden (`ContentAccess`);
+/// the main passcode and Face ID open everything.
 @MainActor
 @Observable
 final class AppLock {
@@ -78,6 +89,7 @@ final class AppLock {
     private(set) var stage: Stage = .biometric
     private(set) var message: String?
     private(set) var hasPasscode = PasscodeStore.exists
+    private(set) var hasRestrictedPasscode = PasscodeStore.has(.restricted)
     private(set) var authenticating = false
 
     private var window: UIWindow?
@@ -129,6 +141,11 @@ final class AppLock {
     func disableFaceID() { UserDefaults.standard.set(false, forKey: Self.faceIDKey) }
 
     func setPasscode(_ pin: String) -> Bool {
+        // The restricted passcode must be as long as the main one (the keypad submits at that length)
+        // and must differ from it, so a new main passcode that breaks either rule replaces it.
+        if hasRestrictedPasscode, pin.count != passcodeLength || PasscodeStore.verify(pin, slot: .restricted) {
+            removeRestrictedPasscode()
+        }
         guard PasscodeStore.set(pin) else { return false }
         UserDefaults.standard.set(pin.count, forKey: Self.lengthKey)
         hasPasscode = true
@@ -137,21 +154,42 @@ final class AppLock {
 
     func removePasscode() {
         PasscodeStore.remove()
+        removeRestrictedPasscode()
         hasPasscode = false
+        if !faceIDEnabled { ContentAccess.shared.setRestricted(false) }
     }
 
     func checkPasscode(_ pin: String) -> Bool { PasscodeStore.verify(pin) }
+
+    /// Sets the restricted passcode. Fails when it equals the main one.
+    func setRestrictedPasscode(_ pin: String) -> Bool {
+        guard hasPasscode, pin.count == passcodeLength, !PasscodeStore.verify(pin) else { return false }
+        guard PasscodeStore.set(pin, slot: .restricted) else { return false }
+        hasRestrictedPasscode = true
+        return true
+    }
+
+    func removeRestrictedPasscode() {
+        PasscodeStore.remove(.restricted)
+        hasRestrictedPasscode = false
+    }
+
+    func checkRestrictedPasscode(_ pin: String) -> Bool { PasscodeStore.verify(pin, slot: .restricted) }
 
     // MARK: Lifecycle
 
     /// Shows the lock window for the launch lock. Call once the scene exists.
     func launch() {
-        guard isConfigured else { return }
+        guard isConfigured else {
+            ContentAccess.shared.setRestricted(false)
+            return
+        }
         if state == .unlocked { lock() } else { apply() }
     }
 
     func phaseChanged(_ phase: ScenePhase) {
         guard isConfigured else {
+            ContentAccess.shared.setRestricted(false)
             if state != .unlocked { setState(.unlocked) }
             return
         }
@@ -214,7 +252,12 @@ final class AppLock {
         guard state == .locked, stage == .biometric, faceIDEnabled, !authenticating else { return }
         if await evaluate(reason: "Unlock Reader") {
             message = nil
-            if needsBoth { stage = .passcode } else { setState(.unlocked) }
+            if needsBoth {
+                stage = .passcode
+            } else {
+                ContentAccess.shared.setRestricted(false)
+                setState(.unlocked)
+            }
         } else {
             message = "\(biometryName) didn't work. Try again\(showsKeypad ? " or enter your passcode" : "")."
         }
@@ -225,13 +268,21 @@ final class AppLock {
         max(0, (UserDefaults.standard.object(forKey: Self.untilKey) as? Date)?.timeIntervalSinceNow ?? 0)
     }
 
-    /// Checks a typed passcode. Returns whether it was right.
+    /// Checks a typed passcode. Returns whether it was right. The main passcode opens everything;
+    /// the restricted one opens the app with adult content hidden.
     func submit(_ pin: String) -> Bool {
         guard state == .locked, lockoutRemaining == 0 else { return false }
+        var restricted: Bool?
         if PasscodeStore.verify(pin) {
+            restricted = false
+        } else if hasRestrictedPasscode, PasscodeStore.verify(pin, slot: .restricted) {
+            restricted = true
+        }
+        if let restricted {
             UserDefaults.standard.removeObject(forKey: Self.failedKey)
             UserDefaults.standard.removeObject(forKey: Self.untilKey)
             message = nil
+            ContentAccess.shared.setRestricted(restricted)
             setState(.unlocked)
             return true
         }

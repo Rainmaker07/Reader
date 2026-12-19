@@ -79,7 +79,7 @@ final class SourceManager {
     }
 
     var browsableSources: [any MangaSource] {
-        let showNSFW = UserDefaults.standard.bool(forKey: "content.showAdult")
+        let showNSFW = ContentAccess.shared.showsAdultSources
         return sources.filter { showNSFW || !$0.info.isNSFW }
     }
 
@@ -105,6 +105,7 @@ final class SourceManager {
         switch info.kind {
         case .paperback:
             let bundle = try String(contentsOf: dir.appending(path: "index.js"), encoding: .utf8)
+            TelemetryWatch.scan(sourceId: info.id, version: info.version, website: info.website, code: Data(bundle.utf8))
             let pbInfo = info
             return try await Task.detached { try PaperbackSource(info: pbInfo, bundle: bundle) }.value
         case .aidoku:
@@ -115,6 +116,7 @@ final class SourceManager {
                 let link = (meta["url"] as? String) ?? (meta["urls"] as? [String])?.first
                 info.website = link.flatMap(URL.init(string:))
             }
+            TelemetryWatch.scan(sourceId: info.id, version: info.version, website: info.website, code: Data(wasm))
             let settings = (try? Data(contentsOf: dir.appending(path: "settings.json")))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) }
             let filters = (try? Data(contentsOf: dir.appending(path: "filters.json")))

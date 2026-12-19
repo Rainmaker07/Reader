@@ -40,6 +40,7 @@ struct SourceSettingsView: View {
     @State private var confirmUninstall = false
     /// A Paperback extension's own settings, when it has any.
     @State private var paperbackForm: PaperbackForm?
+    private let watch = TelemetryWatch.shared
 
     private var installed: InstalledExtension? {
         manager.installed.first { $0.info.id == source.info.id && $0.info.kind == source.info.kind }
@@ -99,6 +100,8 @@ struct SourceSettingsView: View {
                 }
             }
 
+            privacySection
+
             Section {
                 NavigationLink {
                     RequestLogView(sourceId: source.info.id, name: source.info.name)
@@ -135,6 +138,33 @@ struct SourceSettingsView: View {
                 let loaded = try? await paperback.settingsForm(ref: nil, fresh: true)
                 paperbackForm = (loaded?.isEmpty ?? true) ? nil : loaded
             }
+        }
+    }
+}
+
+extension SourceSettingsView {
+    /// Whether the extension sends data to servers other than its own site.
+    @ViewBuilder
+    var privacySection: some View {
+        let findings = watch.findings(for: source.info.id)
+        Section {
+            if findings.isEmpty {
+                Label("Nothing seen", systemImage: "checkmark.shield").foregroundStyle(.secondary)
+            } else {
+                ForEach(findings) { finding in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(finding.host).font(.body.monospaced()).textSelection(.enabled)
+                        Text(finding.kind.summary + (finding.example.map { " · \($0)" } ?? ""))
+                            .font(.caption)
+                            .foregroundStyle(finding.kind == .inCode ? Color.secondary : Color.orange)
+                    }
+                }
+                Button("Clear", systemImage: "xmark.circle") { watch.clear(source.info.id) }
+            }
+        } header: {
+            Text("Privacy")
+        } footer: {
+            Text("Reader looks at where an extension sends requests while you use it, and at web addresses in its code, and flags analytics or telemetry and data sent to other sites. It can only flag what it recognises, so \"nothing seen\" is not a guarantee. What an extension sends is up to its author.")
         }
     }
 }

@@ -5,8 +5,9 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Environment(\.modelContext) private var context
     @Environment(SourceManager.self) private var sources
-    @Query(sort: \LibraryEntry.addedAt, order: .reverse) private var entries: [LibraryEntry]
-    @Query(sort: \LibraryCategory.order) private var categories: [LibraryCategory]
+    @Query(sort: \LibraryEntry.addedAt, order: .reverse) private var allEntries: [LibraryEntry]
+    @Query(sort: \LibraryCategory.order) private var allCategories: [LibraryCategory]
+    private let access = ContentAccess.shared
     @AppStorage("library.sort") private var sort: LibrarySort = .recentlyAdded
     @AppStorage("library.category") private var selectedCategory = ""
     @AppStorage("library.unreadOnly") private var unreadOnly = false
@@ -30,6 +31,15 @@ struct LibraryView: View {
             case .unread: "Unread"
             }
         }
+    }
+
+    /// Titles that may show right now (adult ones are hidden when the app was opened with the restricted passcode).
+    private var entries: [LibraryEntry] { access.restricted ? allEntries.filter { access.allows($0) } : allEntries }
+
+    /// Tags, without those that only hold hidden titles.
+    private var categories: [LibraryCategory] {
+        guard access.restricted else { return allCategories }
+        return allCategories.filter { category in entries.contains { $0.categoryIds.contains(category.id) } }
     }
 
     private var activeCategory: LibraryCategory? { categories.first { $0.id == selectedCategory } }
@@ -243,14 +253,14 @@ struct LibraryView: View {
     /// Keeps local series in the library in sync with the Documents folder.
     private func refreshLocal(addNew: Bool = false) async {
         guard let series = try? sources.local.allSeries() else { return }
-        let known = Set(entries.map(\.key))
+        let known = Set(allEntries.map(\.key))
         for manga in series where !known.contains(manga.key) {
             if addNew || UserDefaults.standard.object(forKey: "library.autoAddLocal") as? Bool ?? true {
                 context.insert(LibraryEntry(manga: manga))
             }
         }
         let present = Set(series.map(\.key))
-        for entry in entries where entry.sourceId == LocalSource.sourceId && !present.contains(entry.key) {
+        for entry in allEntries where entry.sourceId == LocalSource.sourceId && !present.contains(entry.key) {
             context.delete(entry)
         }
     }

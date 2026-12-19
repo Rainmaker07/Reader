@@ -24,6 +24,7 @@ final class RequestLog: @unchecked Sendable {
             guard let text, !text.isEmpty else { return nil }
             return text.count > limit ? String(text.prefix(limit)) + "…" : text
         }
+        TelemetryWatch.noteRequest(sourceId: sourceId, method: method, url: url)
         let entry = Entry(method: method, url: url, status: status, requestBody: clip(body, 400),
                           response: clip(response, 600), error: error)
         lock.lock()

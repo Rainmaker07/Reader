@@ -37,6 +37,21 @@ struct SecurityView: View {
                 Text(lock.isConfigured ? "Reader locks when you leave it." : "Turn on one or both to lock the app.")
             }
 
+            if lock.hasPasscode {
+                Section {
+                    if lock.hasRestrictedPasscode {
+                        Button("Change Restricted Passcode") { passcodeFlow = .changeRestricted }
+                        Button("Remove Restricted Passcode", role: .destructive) { passcodeFlow = .removeRestricted }
+                    } else {
+                        Button("Set Restricted Passcode…") { passcodeFlow = .setRestricted }
+                    }
+                } header: {
+                    Text("Restricted Passcode")
+                } footer: {
+                    Text("A second passcode that opens Reader with 18+ content hidden: adult extensions, library titles, history and downloads stay out of sight, and so do the settings that could undo this. Your main passcode opens everything, and so does \(lock.biometryName) unless \"Both required\" is on, where the passcode you type decides. It must be different from the main one and the same length.")
+                }
+            }
+
             if bothOn {
                 Section {
                     Picker("How They Work", selection: $mode) {
@@ -79,7 +94,9 @@ struct SecurityView: View {
 struct PasscodeSetupView: View {
     enum Flow: String, Identifiable {
         case set, change, remove
+        case setRestricted, changeRestricted, removeRestricted
         var id: String { rawValue }
+        var isRestricted: Bool { self == .setRestricted || self == .changeRestricted || self == .removeRestricted }
     }
     enum Step { case verify, new, confirm }
 
@@ -92,12 +109,18 @@ struct PasscodeSetupView: View {
     @State private var length = 6
     @State private var message: String?
 
-    private var activeLength: Int { step == .verify ? lock.passcodeLength : length }
+    private var activeLength: Int { step == .verify || flow.isRestricted ? lock.passcodeLength : length }
 
     private var title: String {
         switch step {
-        case .verify: flow == .remove ? "Enter Your Passcode to Remove It" : "Enter Current Passcode"
-        case .new: "Choose a Passcode"
+        case .verify:
+            switch flow {
+            case .remove: "Enter Your Passcode to Remove It"
+            case .removeRestricted: "Enter Your Main Passcode to Remove the Restricted One"
+            case .setRestricted, .changeRestricted: "Enter Your Main Passcode"
+            default: "Enter Current Passcode"
+            }
+        case .new: flow.isRestricted ? "Choose a Restricted Passcode" : "Choose a Passcode"
         case .confirm: "Enter It Again"
         }
     }
@@ -107,7 +130,11 @@ struct PasscodeSetupView: View {
             VStack(spacing: 24) {
                 Spacer(minLength: 0)
                 Text(title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-                if step == .new {
+                if step == .new, flow == .change, lock.hasRestrictedPasscode {
+                    Text("Changing the length removes the restricted passcode.")
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                if step == .new, !flow.isRestricted {
                     Picker("Length", selection: $length) {
                         Text("4 digits").tag(4)
                         Text("6 digits").tag(6)
@@ -133,10 +160,14 @@ struct PasscodeSetupView: View {
         switch step {
         case .verify:
             if lock.checkPasscode(pin) {
-                if flow == .remove {
+                switch flow {
+                case .remove:
                     lock.removePasscode()
                     dismiss()
-                } else {
+                case .removeRestricted:
+                    lock.removeRestrictedPasscode()
+                    dismiss()
+                default:
                     advance(to: .new)
                 }
             } else {
@@ -147,7 +178,20 @@ struct PasscodeSetupView: View {
             advance(to: .confirm)
         case .confirm:
             if pin == first {
-                if lock.setPasscode(pin) { dismiss() } else { fail("Couldn't save the passcode."); step = .new }
+                if flow.isRestricted {
+                    if lock.setRestrictedPasscode(pin) {
+                        dismiss()
+                    } else {
+                        message = "Choose one that is different from your main passcode."
+                        step = .new
+                        clear()
+                    }
+                } else if lock.setPasscode(pin) {
+                    dismiss()
+                } else {
+                    fail("Couldn't save the passcode.")
+                    step = .new
+                }
             } else {
                 message = "They didn't match. Start again."
                 step = .new

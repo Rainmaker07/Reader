@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0]
+
+### Added
+- Telemetry flags for sources. Reader watches where each extension sends requests while you use it, and the web addresses in its code, and tags sources that send data to servers other than their own site: "Telemetry" (an analytics or telemetry address), "Sends data" (POST or similar to another site) or "Possible telemetry" (an address in the code, not seen used). The tag shows in Browse and Extensions, and each source's settings have a Privacy section listing the hosts. Only host names and request paths are kept, on your device.
+- A second, restricted passcode (Settings, App Lock). It opens Reader with 18+ content hidden: adult extensions and titles are removed from Browse, search, the library, tags, history, downloads and the extension list, and the settings that could undo this (App Lock, backup, the 18+ switch) are hidden. The main passcode and Face ID open everything, unless "Both required" is on, where the passcode you type decides. The restricted passcode must differ from the main one and have the same length.
+
 ## [0.2.0]
 
 ### Added

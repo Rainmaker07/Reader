@@ -3,7 +3,11 @@ import SwiftUI
 
 struct HistoryView: View {
     @Environment(\.modelContext) private var context
-    @Query(sort: \ChapterProgress.updatedAt, order: .reverse) private var records: [ChapterProgress]
+    @Query(sort: \ChapterProgress.updatedAt, order: .reverse) private var allRecords: [ChapterProgress]
+    private let access = ContentAccess.shared
+
+    /// Adult titles are left out when the app was opened with the restricted passcode.
+    private var records: [ChapterProgress] { access.restricted ? allRecords.filter { access.allows($0) } : allRecords }
 
     /// Latest record per title, grouped by day.
     private var grouped: [(day: Date, items: [ChapterProgress])] {
@@ -41,6 +45,7 @@ struct HistoryView: View {
             if !records.isEmpty {
                 Menu {
                     Button("Clear History", systemImage: "trash", role: .destructive) {
+                        // Hidden records stay: clearing from the restricted profile only clears what it can see.
                         records.forEach { context.delete($0) }
                     }
                 } label: {
