@@ -114,3 +114,27 @@ actor RateLimiter {
         return formatter.date(from: value).map { max(0, $0.timeIntervalSinceNow) }
     }
 }
+
+/// Remembers which site each extension talks to, for extensions that don't list a website.
+/// Lets "Open Website" and "Clear Cookies" work for every source once it has made a request.
+enum SiteMemory {
+    private static let key = "sources.learnedSites"
+
+    /// Called for each request a source makes. The first site it contacts is kept.
+    static func note(_ sourceId: String, url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme.hasPrefix("http"), let host = url.host() else { return }
+        var sites = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        guard sites[sourceId] == nil else { return }
+        sites[sourceId] = "\(scheme)://\(host)/"
+        UserDefaults.standard.set(sites, forKey: key)
+    }
+
+    static func learned(_ sourceId: String) -> URL? {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[sourceId].flatMap(URL.init(string:))
+    }
+
+    /// The site a source declares, or the one it was seen using.
+    static func website(for info: SourceInfo) -> URL? {
+        info.website ?? learned(info.id)
+    }
+}

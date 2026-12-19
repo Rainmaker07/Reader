@@ -68,7 +68,7 @@ struct SourceSettingsView: View {
                 SettingSections(items: settings.items, model: model)
             }
 
-            if let website = source.info.website {
+            if let website = SiteMemory.website(for: source.info) {
                 Section {
                     Button("Open Website", systemImage: "safari") { CloudflareSolver.shared.open(website) }
                     Button("Clear Cookies for This Site", systemImage: "trash") {

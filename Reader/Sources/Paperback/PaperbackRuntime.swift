@@ -140,6 +140,7 @@ final class PaperbackRuntime: @unchecked Sendable {
                 guard let url = URL(string: req.url) ?? URL(string: req.url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
                     throw SourceError("Invalid URL: \(req.url)")
                 }
+                SiteMemory.note(self.sourceId, url: url)
                 var request = URLRequest(url: url)
                 request.httpMethod = req.method
                 req.headers?.forEach { request.setValue($1, forHTTPHeaderField: $0) }

@@ -254,7 +254,7 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
             }
             guard let requestRid, let request = rt.request(requestRid) else { return nil }
             defer { rt.destroy(requestRid) }
-            if request.response == nil { AidokuNextRuntime.perform([request], minInterval: rt.rateInterval) }
+            if request.response == nil { AidokuNextRuntime.perform([request], minInterval: rt.rateInterval, sourceId: rt.sourceId) }
             guard let response = request.response else { throw SourceError("Image request failed") }
             guard exports.contains("process_page_image"), let image = AidokuNextRuntime.cgImage(response.data) else {
                 return response.data

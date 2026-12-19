@@ -490,6 +490,7 @@ final class AidokuRuntime: @unchecked Sendable {
 
     private func perform(_ request: NetRequest) {
         guard let url = URL(string: request.url) ?? URL(string: request.url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else { return }
+        SiteMemory.note(sourceId, url: url)
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method
         request.headers.forEach { urlRequest.setValue($1, forHTTPHeaderField: $0) }

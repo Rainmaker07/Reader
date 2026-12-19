@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.10]
+
+### Fixed
+- "Open Website" and "Clear Cookies for This Site" now work for sources that don't list a website: Reader remembers the first site each source contacts. (The button appears after the source has made a request once.)
+
 ## [0.1.9]
 
 ### Changed

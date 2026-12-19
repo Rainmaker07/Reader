@@ -56,7 +56,7 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
 
     private func solveChallenge() async -> Bool {
         let bypass = (try? await runtime.decode(Bypass?.self, "cloudflare", [])) ?? nil
-        guard let url = bypass?.url.flatMap(Self.url) ?? info.website, await CloudflareSolver.shared.solveManually(url: url) else {
+        guard let url = bypass?.url.flatMap(Self.url) ?? SiteMemory.website(for: info), await CloudflareSolver.shared.solveManually(url: url) else {
             return false
         }
         let cookies = (HTTPCookieStorage.shared.cookies(for: url) ?? []).map { cookie in

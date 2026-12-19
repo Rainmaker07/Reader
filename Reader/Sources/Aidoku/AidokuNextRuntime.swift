@@ -300,12 +300,12 @@ final class AidokuNextRuntime: @unchecked Sendable {
         case ("net", "send"):
             guard let r = request(a[0].i32) else { return ret(-1) }
             guard r.url != nil else { return ret(-9) }
-            Self.perform([r], minInterval: rateInterval)
+            Self.perform([r], minInterval: rateInterval, sourceId: sourceId)
             return ret(r.failed ? -10 : 0)
         case ("net", "send_all"):
             let count = max(0, Int(a[1].i32))
             let requests = (0..<count).compactMap { request(engine.readInt32(a[0].i32 + Int32($0 * 4))) }
-            Self.perform(requests, minInterval: rateInterval)
+            Self.perform(requests, minInterval: rateInterval, sourceId: sourceId)
             return ret(requests.contains { $0.failed } ? -10 : 0)
         case ("net", "data_len"):
             guard let r = request(a[0].i32) else { return ret(-1) }
@@ -576,7 +576,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
 
     // MARK: Helpers
 
-    static func perform(_ requests: [Request], minInterval: TimeInterval? = nil) {
+    static func perform(_ requests: [Request], minInterval: TimeInterval? = nil, sourceId: String? = nil) {
         let group = DispatchGroup()
         for r in requests {
             guard let urlString = r.url,
@@ -584,6 +584,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
                 r.failed = true
                 continue
             }
+            if let sourceId { SiteMemory.note(sourceId, url: url) }
             var req = URLRequest(url: url, timeoutInterval: r.timeout)
             req.httpMethod = r.method
             r.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }

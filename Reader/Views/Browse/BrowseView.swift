@@ -128,7 +128,7 @@ struct SourceView: View {
                     } label: {
                         Label("Source Settings", systemImage: "gearshape")
                     }
-                    if let website = source.info.website {
+                    if let website = SiteMemory.website(for: source.info) {
                         Button("Open Website", systemImage: "safari") { CloudflareSolver.shared.open(website) }
                     }
                 }
