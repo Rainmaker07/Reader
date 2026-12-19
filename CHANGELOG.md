@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.11]
+
+### Fixed
+- Paperback extensions that send a `URLSearchParams` request body (common in WordPress "Madara" sources fetching chapters via `admin-ajax.php`) now send it as a proper form body instead of scrambled data, which sites answered with HTTP 400.
+
 ## [0.1.10]
 
 ### Added

@@ -179,6 +179,10 @@
     }
     const ct = Object.keys(headers || {}).find((k) => k.toLowerCase() === 'content-type');
     const type = ct ? String(headers[ct]).toLowerCase() : '';
+    // URLSearchParams is a form body, not a plain object (its keys are internal fields).
+    if (typeof g.URLSearchParams === 'function' && data instanceof g.URLSearchParams) {
+      return { body: data.toString(), contentType: ct ? undefined : 'application/x-www-form-urlencoded' };
+    }
     if (type.includes('x-www-form-urlencoded')) {
       return { body: Object.keys(data).map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(data[k])).join('&') };
     }
