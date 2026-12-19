@@ -18,7 +18,7 @@ struct LegalView: View {
             }
             Section("Open Source") {
                 note("Components", "WasmKit (Apache 2.0) runs WebAssembly extensions. SwiftSoup (MIT) parses HTML. Cheerio (MIT) powers Paperback-style HTML parsing.")
-                note("Trademarks", "Paperback, Aidoku, MangaDex and other names belong to their owners and appear only to describe compatibility.")
+                note("Trademarks", "Paperback, Aidoku and other names belong to their owners and appear only to describe compatibility.")
             }
             Section {
                 Text("Provided as is, without warranty.").font(.footnote).foregroundStyle(.secondary)

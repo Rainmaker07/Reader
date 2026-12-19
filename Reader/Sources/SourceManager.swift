@@ -65,7 +65,7 @@ final class SourceManager {
             repositories = state.repositories
             installed = state.installed
         }
-        sources = [local, MangaDexSource()]
+        sources = [local]
         Task { await loadInstalled() }
     }
 
@@ -86,7 +86,7 @@ final class SourceManager {
     // MARK: Loading installed extensions
 
     func loadInstalled() async {
-        var loaded: [any MangaSource] = [local, MangaDexSource()]
+        var loaded: [any MangaSource] = [local]
         var errors: [String: String] = [:]
         for ext in installed {
             do {

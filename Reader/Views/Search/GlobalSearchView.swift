@@ -16,7 +16,7 @@ struct GlobalSearchView: View {
             LazyVStack(alignment: .leading, spacing: 24) {
                 if query.isEmpty {
                     ContentUnavailableView("Search All Sources", systemImage: "magnifyingglass",
-                                           description: Text("Results from your library, MangaDex and installed extensions."))
+                                           description: Text("Results from your library and installed extensions."))
                         .padding(.top, 60)
                 }
                 ForEach(manager.browsableSources, id: \.info.id) { source in

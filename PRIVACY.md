@@ -12,4 +12,4 @@ Reader has no server, account or analytics. It does not collect, sell or transmi
 
 Reader ships with no manga and no third-party sources. You are responsible for the content you add and for following the laws of your country and the terms of the sites you visit. Use sources and files you have the right to read, such as manga you own in print or works their creators offer freely.
 
-Reader is not affiliated with Paperback, Aidoku, MangaDex or any other project named for compatibility. Provided as is, without warranty.
+Reader is not affiliated with Paperback, Aidoku or any other project named for compatibility. Provided as is, without warranty.
