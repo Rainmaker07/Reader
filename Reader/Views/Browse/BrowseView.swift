@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BrowseView: View {
     @Environment(SourceManager.self) private var manager
+    @State private var uninstalling: InstalledExtension?
 
     var body: some View {
         List {
@@ -43,6 +44,16 @@ struct BrowseView: View {
             }
         }
         .mangaNavigation()
+        .confirmationDialog("Uninstall \(uninstalling?.info.name ?? "")?",
+                            isPresented: Binding(get: { uninstalling != nil }, set: { if !$0 { uninstalling = nil } }),
+                            titleVisibility: .visible) {
+            Button("Uninstall", role: .destructive) {
+                if let uninstalling { manager.uninstall(uninstalling) }
+                uninstalling = nil
+            }
+        } message: {
+            Text("Its settings are removed. Library titles from it stay, but can't refresh until you install it again.")
+        }
     }
 
     private func sourceRow(_ source: any MangaSource) -> some View {
@@ -59,6 +70,11 @@ struct BrowseView: View {
                         TelemetryBadge(sourceId: source.info.id)
                     }
                 }
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if let ext = manager.installed.first(where: { $0.info.id == source.info.id && $0.info.kind == source.info.kind }) {
+                Button("Uninstall", systemImage: "trash", role: .destructive) { uninstalling = ext }
             }
         }
     }

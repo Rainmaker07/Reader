@@ -3,6 +3,7 @@
 ## [0.4.2]
 
 ### Added
+- Browse: swipe left on an installed source to uninstall it (after a confirmation).
 - Request Log: copy a single request. Swipe an entry left, or press and hold it, to copy that request (or just its address).
 
 ### Fixed
