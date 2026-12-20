@@ -65,7 +65,7 @@ final class DownloadManager {
         let base = URL.applicationSupportDirectory.appending(path: "Downloads", directoryHint: .isDirectory)
         root = base
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        loadRecords()
+        loadRecords(cleanPartials: true)
     }
 
     nonisolated static func id(manga: Manga, chapter: Chapter) -> String { "\(manga.key)|\(chapter.id)" }
@@ -78,17 +78,61 @@ final class DownloadManager {
         root.appending(path: Self.folderName(id), directoryHint: .isDirectory)
     }
 
-    private func loadRecords() {
+    /// Reads the finished chapters from disk. Folders that can't be opened right now (sealed with a key that isn't loaded) are skipped, never deleted.
+    private func loadRecords(cleanPartials: Bool) {
         let fm = FileManager.default
+        try? fm.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: root.path(percentEncoded: false))
         let folders = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         for folder in folders {
             if folder.pathExtension == "partial" {
-                try? fm.removeItem(at: folder)
+                if cleanPartials { try? fm.removeItem(at: folder) }
                 continue
             }
-            guard let data = try? Data(contentsOf: folder.appending(path: "record.json")),
+            guard let data = try? FileVault.read(folder.appending(path: "record.json")),
                   let record = try? JSONDecoder.iso.decode(Record.self, from: data) else { continue }
             records[record.id] = record
+        }
+    }
+
+    /// Re-reads the downloads, for when library encryption unlocks or locks.
+    func reload() {
+        records = [:]
+        loadRecords(cleanPartials: false)
+    }
+
+    /// Encrypts (or decrypts) every finished download in place.
+    func reseal(encrypt: Bool) async {
+        var jobs: [(URL, FileVault.Sealing?)] = []
+        let fm = FileManager.default
+        for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] where folder.pathExtension != "partial" {
+            guard let data = try? FileVault.read(folder.appending(path: "record.json")),
+                  let record = try? JSONDecoder.iso.decode(Record.self, from: data) else { continue }
+            if encrypt {
+                let adult = ContentAccess.shared.isAdult(sourceId: record.sourceId, manga: record.manga)
+                guard let key = VaultKeys.shared.key(adult: adult) else { continue }
+                jobs.append((folder, FileVault.Sealing(adult: adult, key: key)))
+            } else {
+                jobs.append((folder, nil))
+            }
+        }
+        let work = jobs
+        await Task.detached(priority: .utility) {
+            for (folder, sealing) in work { Self.reseal(folder: folder, to: sealing) }
+        }.value
+        reload()
+    }
+
+    private nonisolated static func reseal(folder: URL, to sealing: FileVault.Sealing?) {
+        let fm = FileManager.default
+        for file in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            guard let data = try? Data(contentsOf: file) else { continue }
+            let sealed = FileVault.isSealed(data)
+            if let sealing {
+                guard !sealed else { continue }
+                try? FileVault.write(data, to: file, sealing: sealing)
+            } else if sealed, let plain = try? FileVault.unseal(data) {
+                try? FileVault.write(plain, to: file, sealing: nil)
+            }
         }
     }
 
@@ -113,7 +157,9 @@ final class DownloadManager {
             .filter { ["img", "txt"].contains($0.pathExtension) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         let pages = files.compactMap { url -> Page? in
-            if url.pathExtension == "txt" { return (try? String(contentsOf: url, encoding: .utf8)).map { .text($0) } }
+            if url.pathExtension == "txt" {
+                return (try? FileVault.read(url)).flatMap { String(data: $0, encoding: .utf8) }.map { .text($0) }
+            }
             return .file(url)
         }
         return pages.isEmpty ? nil : pages
@@ -196,6 +242,7 @@ final class DownloadManager {
             guard let source = SourceManager.shared.source(id: job.manga.sourceId) else {
                 throw SourceError("The source for this title is not installed.")
             }
+            let sealing = try Vault.shared.sealing(for: job.manga)
             let pages = try await source.pages(for: job.manga, chapter: job.chapter)
             guard !pages.isEmpty else { throw SourceError("This chapter has no pages.") }
             progress[id] = Progress(done: 0, total: pages.count)
@@ -217,7 +264,7 @@ final class DownloadManager {
                 try await withThrowingTaskGroup(of: Int64.self) { group in
                     for index in batch {
                         let page = pages[index]
-                        group.addTask { try await Self.save(page, index: index, to: partial, headers: used) }
+                        group.addTask { try await Self.save(page, index: index, to: partial, headers: used, sealing: sealing) }
                     }
                     for try await size in group {
                         bytes += size
@@ -232,7 +279,7 @@ final class DownloadManager {
                 chapterTitle: job.chapter.displayTitle, chapterNumber: job.chapter.number, pageCount: pages.count,
                 bytes: bytes, completedAt: .now, mangaData: try? JSONEncoder().encode(job.manga),
                 chapterData: try? JSONEncoder().encode(job.chapter))
-            try JSONEncoder.iso.encode(record).write(to: partial.appending(path: "record.json"))
+            try FileVault.write(try JSONEncoder.iso.encode(record), to: partial.appending(path: "record.json"), sealing: sealing)
             try? fm.removeItem(at: finalFolder)
             try fm.moveItem(at: partial, to: finalFolder)
             records[id] = record
@@ -252,11 +299,11 @@ final class DownloadManager {
     }
 
     /// Saves one page into `dir`, trying twice before giving up.
-    private nonisolated static func save(_ page: Page, index: Int, to dir: URL, headers: [String: String]) async throws -> Int64 {
+    private nonisolated static func save(_ page: Page, index: Int, to dir: URL, headers: [String: String], sealing: FileVault.Sealing?) async throws -> Int64 {
         let name = String(format: "%04d", index + 1)
         if case .text(let text) = page {
             let data = Data(text.utf8)
-            try data.write(to: dir.appending(path: "\(name).txt"))
+            try FileVault.write(data, to: dir.appending(path: "\(name).txt"), sealing: sealing)
             return Int64(data.count)
         }
         var lastError: Error = SourceError("Download failed")
@@ -264,7 +311,7 @@ final class DownloadManager {
             do {
                 let data = try await ImageLoader.shared.fetchData(page, headers: headers)
                 guard ImageLoader.isImage(data) else { throw SourceError("A page did not download as an image.") }
-                try data.write(to: dir.appending(path: "\(name).img"))
+                try FileVault.write(data, to: dir.appending(path: "\(name).img"), sealing: sealing)
                 return Int64(data.count)
             } catch {
                 lastError = error
@@ -314,14 +361,35 @@ enum ChapterCache {
         return root.appending(path: "\(hash).json")
     }
 
+    /// With library encryption on, lists are sealed with the key that matches the title's source.
+    private static func sealingFor(_ mangaKey: String) -> FileVault.Sealing? {
+        guard Vault.isEnabled else { return nil }
+        let sourceId = mangaKey.components(separatedBy: "|").first ?? ""
+        let adult = VaultKeys.shared.isAdultSource(sourceId)
+        guard let key = VaultKeys.shared.key(adult: adult) else { return nil }
+        return FileVault.Sealing(adult: adult, key: key)
+    }
+
     static func save(_ chapters: [Chapter], for mangaKey: String) {
         guard !chapters.isEmpty, let data = try? JSONEncoder().encode(chapters) else { return }
-        try? data.write(to: file(mangaKey), options: .atomic)
+        if Vault.isEnabled {
+            // No key loaded (the app is locked): skip rather than write plain text.
+            guard let sealing = sealingFor(mangaKey) else { return }
+            try? FileVault.write(data, to: file(mangaKey), sealing: sealing)
+        } else {
+            try? data.write(to: file(mangaKey), options: .atomic)
+        }
     }
 
     static func load(for mangaKey: String) -> [Chapter]? {
-        guard let data = try? Data(contentsOf: file(mangaKey)) else { return nil }
+        guard let data = try? FileVault.read(file(mangaKey)) else { return nil }
         return try? JSONDecoder().decode([Chapter].self, from: data)
+    }
+
+    /// Deletes every saved list (they are only a cache) so none are left in the wrong form when encryption changes.
+    static func removeAll() {
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
     static func remove(for mangaKey: String) {

@@ -141,14 +141,18 @@ enum BackgroundRefresh {
 
     /// Call once, before the app finishes launching.
     @MainActor
-    static func register(container: ModelContainer) {
+    static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
             guard let task = task as? BGAppRefreshTask else { return }
             schedule()
             let work = Task { @MainActor in
-                let context = ModelContext(container)
-                await LibraryUpdater.refresh(context: context, notify: true)
-                try? context.save()
+                // With library encryption on and the app locked, this opens only the everyday part of the library.
+                if let session = Vault.shared.backgroundSession() {
+                    let context = ModelContext(session.container)
+                    await LibraryUpdater.refresh(context: context, notify: true)
+                    try? context.save()
+                    session.commit()
+                }
                 task.setTaskCompleted(success: !Task.isCancelled)
             }
             task.expirationHandler = { work.cancel() }
@@ -176,10 +180,12 @@ struct Backup: Codable {
         var categoryIds: [String]
         var lastChapterCount: Int
         var unreadCount: Int
+        var lastCheckedAt: Date?
     }
 
     struct Category: Codable {
         var id: String, name: String, order: Int
+        var colorName: String?
     }
 
     struct Progress: Codable {
@@ -227,15 +233,16 @@ struct BackupDocument: FileDocument {
 
 @MainActor
 enum BackupManager {
-    static func make(context: ModelContext, manager: SourceManager) throws -> Data {
+    /// The library, shelves and reading progress in a context, as backup records.
+    static func libraryBackup(_ context: ModelContext) -> Backup {
         var backup = Backup()
         backup.entries = ((try? context.fetch(FetchDescriptor<LibraryEntry>())) ?? []).map {
             .init(key: $0.key, sourceId: $0.sourceId, mangaId: $0.mangaId, title: $0.title, coverURLString: $0.coverURLString,
                   mangaData: $0.mangaData, addedAt: $0.addedAt, lastReadAt: $0.lastReadAt, categoryIds: $0.categoryIds,
-                  lastChapterCount: $0.lastChapterCount, unreadCount: $0.unreadCount)
+                  lastChapterCount: $0.lastChapterCount, unreadCount: $0.unreadCount, lastCheckedAt: $0.lastCheckedAt)
         }
         backup.categories = ((try? context.fetch(FetchDescriptor<LibraryCategory>())) ?? []).map {
-            .init(id: $0.id, name: $0.name, order: $0.order)
+            .init(id: $0.id, name: $0.name, order: $0.order, colorName: $0.colorName)
         }
         backup.progress = ((try? context.fetch(FetchDescriptor<ChapterProgress>())) ?? []).map {
             .init(key: $0.key, mangaKey: $0.mangaKey, sourceId: $0.sourceId, mangaId: $0.mangaId, chapterId: $0.chapterId,
@@ -243,11 +250,18 @@ enum BackupManager {
                   mangaData: $0.mangaData, chapterData: $0.chapterData, page: $0.page, pageCount: $0.pageCount,
                   completed: $0.completed, updatedAt: $0.updatedAt)
         }
+        return backup
+    }
+
+    /// Makes a backup file. With a password the file is encrypted; without one it is plain JSON.
+    static func make(context: ModelContext, manager: SourceManager, password: String = "") throws -> Data {
+        var backup = libraryBackup(context)
         backup.repositories = manager.repositories.map { .init(url: $0.url.absoluteString) }
         backup.extensions = manager.installed.map { .init(kind: $0.info.kind.rawValue, sourceId: $0.info.id, repository: $0.repository?.absoluteString ?? "") }
         let encoder = JSONEncoder.iso
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(backup)
+        let data = try encoder.encode(backup)
+        return password.isEmpty ? data : try BackupCrypto.encrypt(data, password: password)
     }
 
     struct RestoreResult {
@@ -259,17 +273,16 @@ enum BackupManager {
         var failures: [String] = []
     }
 
-    /// Merges a backup into the current library. Nothing is deleted; newer reading progress wins.
-    static func restore(_ data: Data, context: ModelContext, manager: SourceManager) async throws -> RestoreResult {
-        guard let backup = try? JSONDecoder.iso.decode(Backup.self, from: data) else {
-            throw SourceError("That file isn't a Reader backup.")
-        }
+    /// Merges library records into a context. Nothing is deleted; newer reading progress wins.
+    @discardableResult
+    static func merge(_ backup: Backup, into context: ModelContext) -> RestoreResult {
         var result = RestoreResult()
 
         let existingCategories = Dictionary(((try? context.fetch(FetchDescriptor<LibraryCategory>())) ?? []).map { ($0.id, $0) },
                                             uniquingKeysWith: { a, _ in a })
         for category in backup.categories where existingCategories[category.id] == nil {
-            context.insert(LibraryCategory(name: category.name, order: category.order, id: category.id))
+            context.insert(LibraryCategory(name: category.name, order: category.order,
+                                           colorName: category.colorName ?? "indigo", id: category.id))
             result.categories += 1
         }
 
@@ -289,6 +302,7 @@ enum BackupManager {
             entry.categoryIds = item.categoryIds
             entry.lastChapterCount = item.lastChapterCount
             entry.unreadCount = item.unreadCount
+            entry.lastCheckedAt = item.lastCheckedAt
             context.insert(entry)
             result.entries += 1
         }
@@ -317,6 +331,20 @@ enum BackupManager {
             result.progress += 1
         }
         try? context.save()
+        return result
+    }
+
+    /// Merges a backup into the current library, then reinstalls its repositories and extensions.
+    static func restore(_ data: Data, context: ModelContext, manager: SourceManager, password: String = "") async throws -> RestoreResult {
+        var data = data
+        if BackupCrypto.isEncrypted(data) {
+            guard !password.isEmpty else { throw SourceError("This backup is password protected.") }
+            data = try BackupCrypto.decrypt(data, password: password)
+        }
+        guard let backup = try? JSONDecoder.iso.decode(Backup.self, from: data) else {
+            throw SourceError("That file isn't a Reader backup.")
+        }
+        var result = merge(backup, into: context)
 
         // Repositories and extensions need the network, so they come last and failures are only reported.
         for repository in backup.repositories where !manager.repositories.contains(where: { $0.url.absoluteString == repository.url }) {

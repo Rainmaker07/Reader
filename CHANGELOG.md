@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0]
+
+### Added
+- Library encryption (Settings, App Lock, Library Encryption). Turning it on moves your library, reading progress and shelves out of the database into sealed files that are opened in memory only while the app is unlocked. Downloaded pages and saved chapter lists are sealed as well. Everyday titles use a key that background refresh can still read, so new-chapter checks keep working while locked. 18+ titles use a second key that only your main passcode (or Face ID) releases, so the restricted passcode can never open them. The old database is removed the next time the app starts, after the sealed copy has been checked. Cover and search caches are cleared every time the app locks.
+- Password-protected backups. Back Up Library asks for an optional password and encrypts the file with it; restoring asks for the password. With library encryption on, a backup needs a password.
+- Downloads and covers now use stronger iOS file protection ("complete unless open").
+- Export-compliance flag and a privacy manifest, ready for TestFlight.
+
 ## [0.3.0]
 
 ### Added

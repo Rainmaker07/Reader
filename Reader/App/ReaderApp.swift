@@ -4,29 +4,22 @@ import SwiftUI
 @main
 struct ReaderApp: App {
     @Environment(\.scenePhase) private var scenePhase
-
-    /// One container shared by the UI and the background refresh task.
-    static let container: ModelContainer = {
-        let schema = Schema([LibraryEntry.self, ChapterProgress.self, LibraryCategory.self])
-        do {
-            return try ModelContainer(for: schema)
-        } catch {
-            fatalError("Could not open the library database: \(error)")
-        }
-    }()
+    @State private var host = ContainerHost.shared
 
     init() {
-        BackgroundRefresh.register(container: Self.container)
+        BackgroundRefresh.register()
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(SourceManager.shared)
+                .id(host.generation)
+                .modelContainer(host.container)
         }
-        .modelContainer(Self.container)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { BackgroundRefresh.schedule() }
+            if phase != .active { Vault.shared.flushNow() }
             AppLock.shared.phaseChanged(phase)
         }
     }

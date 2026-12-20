@@ -182,3 +182,65 @@ final class ContentAccessTests: XCTestCase {
         XCTAssertFalse(AdultTags.contains(in: []))
     }
 }
+
+final class VaultCryptoTests: XCTestCase {
+    func testSealRoundTripAndWrongKey() throws {
+        let key = VaultCrypto.newKey()
+        let blob = try VaultCrypto.seal(Data("hello".utf8), with: key)
+        XCTAssertEqual(try VaultCrypto.open(blob, with: key), Data("hello".utf8))
+        XCTAssertThrowsError(try VaultCrypto.open(blob, with: VaultCrypto.newKey()))
+    }
+
+    func testFileSealingHeader() throws {
+        let key = VaultCrypto.newKey()
+        let plain = Data([1, 2, 3, 4, 5, 6, 7, 8, 9])
+        let sealed = try FileVault.seal(plain, adult: true, key: key)
+        XCTAssertTrue(FileVault.isSealed(sealed))
+        XCTAssertFalse(FileVault.isSealed(plain))
+        XCTAssertEqual(try FileVault.open(sealed, key: key), plain)
+    }
+
+    func testPasscodeWrapRoundTrip() throws {
+        let key = VaultCrypto.newKey()
+        let blob = try Vault.wrap(key, pin: "123456", rounds: 1_000)
+        XCTAssertEqual(Vault.unwrap(blob, pin: "123456", rounds: 1_000).map(VaultCrypto.bytes), VaultCrypto.bytes(key))
+        XCTAssertNil(Vault.unwrap(blob, pin: "654321", rounds: 1_000))
+    }
+
+    func testBackupEncryption() throws {
+        let data = Data("{\"version\":1}".utf8)
+        let sealed = try BackupCrypto.encrypt(data, password: "pw", rounds: 1_000)
+        XCTAssertTrue(BackupCrypto.isEncrypted(sealed))
+        XCTAssertFalse(BackupCrypto.isEncrypted(data))
+        XCTAssertEqual(try BackupCrypto.decrypt(sealed, password: "pw", rounds: 1_000), data)
+        XCTAssertThrowsError(try BackupCrypto.decrypt(sealed, password: "nope", rounds: 1_000))
+    }
+
+    func testSplitKeepsAdultApartAndSharedShelvesInBoth() {
+        func entry(_ id: String, shelves: [String]) -> Backup.Entry {
+            Backup.Entry(key: "s|\(id)", sourceId: "s", mangaId: id, title: id, coverURLString: nil, mangaData: nil,
+                         addedAt: .now, lastReadAt: nil, categoryIds: shelves, lastChapterCount: 0, unreadCount: 0)
+        }
+        var full = Backup()
+        full.entries = [entry("a", shelves: ["x", "y"]), entry("b", shelves: ["x", "z"])]
+        full.categories = [.init(id: "x", name: "X", order: 0), .init(id: "y", name: "Y", order: 1),
+                           .init(id: "z", name: "Z", order: 2), .init(id: "w", name: "W", order: 3)]
+        let parts = Vault.split(full, sticky: ["s|b"]) { _, _ in false }
+        XCTAssertEqual(parts.sfw.entries.map(\.mangaId), ["a"])
+        XCTAssertEqual(parts.adult.entries.map(\.mangaId), ["b"])
+        XCTAssertEqual(Set(parts.sfw.categories.map(\.id)), ["x", "y", "w"])
+        XCTAssertEqual(Set(parts.adult.categories.map(\.id)), ["x", "z"])
+    }
+
+    func testSnapshotFileRoundTrip() throws {
+        let key = VaultCrypto.newKey()
+        let url = FileManager.default.temporaryDirectory.appending(path: "snap-\(UUID().uuidString).sealed")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var backup = Backup()
+        backup.categories = [.init(id: "c", name: "C", order: 0, colorName: "red")]
+        try Vault.writeSnapshot(backup, to: url, adult: false, key: key)
+        let back = try Vault.readSnapshot(url, key: key)
+        XCTAssertEqual(back.categories.first?.colorName, "red")
+        XCTAssertThrowsError(try Vault.readSnapshot(url, key: VaultCrypto.newKey()))
+    }
+}

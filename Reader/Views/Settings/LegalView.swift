@@ -11,7 +11,7 @@ struct LegalView: View {
                 note("Cookies", "Cookies from passing a site's check or logging in are kept in the app and can be cleared in Settings.")
                 note("Notifications", "New-chapter notifications are created on the device. Nothing is sent to a push service.")
                 note("Extensions can phone home", "Reader itself sends no telemetry, but an extension is someone else's code and may. Reader flags extensions that send data to servers other than their own site, or that contain analytics addresses. See each source's Privacy section in its settings. It can only flag what it recognises.")
-                note("Restricted passcode", "An optional second passcode opens Reader with 18+ content hidden. It hides content in the app; it does not encrypt your library.")
+                note("Restricted passcode", "An optional second passcode opens Reader with 18+ content hidden. It hides content in the app. Library encryption (App Lock) also seals your 18+ titles with a key it can never open.")
             }
             Section("Content & Copyright") {
                 note("No content is included", "Reader ships without any sources and hosts no manga. Everything you read comes from files you add or repositories you choose.")

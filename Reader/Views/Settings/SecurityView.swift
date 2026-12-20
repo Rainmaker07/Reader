@@ -69,6 +69,12 @@ struct SecurityView: View {
                 }
             }
 
+            Section {
+                NavigationLink("Library Encryption") { LibraryEncryptionView() }
+            } footer: {
+                Text("Seal your library, downloads and 18+ titles with keys that only this app can use.")
+            }
+
             if faceID || lock.hasPasscode {
                 Section {
                     Picker("Lock After", selection: $delay) {
@@ -160,6 +166,7 @@ struct PasscodeSetupView: View {
         switch step {
         case .verify:
             if lock.checkPasscode(pin) {
+                Vault.shared.keepAdultKey(pin: pin)
                 switch flow {
                 case .remove:
                     lock.removePasscode()

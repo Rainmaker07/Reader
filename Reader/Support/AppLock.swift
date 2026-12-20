@@ -93,6 +93,8 @@ final class AppLock {
     private(set) var authenticating = false
 
     private var window: UIWindow?
+    private var authContext: LAContext?
+    private var launched = false
     private var leftAt = Date.now
     private var wentToBackground = false
 
@@ -135,10 +137,14 @@ final class AppLock {
         }
         guard await evaluate(reason: "Turn on \(biometryName) for Reader") else { return "\(biometryName) didn't recognise you." }
         UserDefaults.standard.set(true, forKey: Self.faceIDKey)
+        Vault.shared.refreshBiometricItem()
         return nil
     }
 
-    func disableFaceID() { UserDefaults.standard.set(false, forKey: Self.faceIDKey) }
+    func disableFaceID() {
+        UserDefaults.standard.set(false, forKey: Self.faceIDKey)
+        Vault.shared.refreshBiometricItem()
+    }
 
     func setPasscode(_ pin: String) -> Bool {
         // The restricted passcode must be as long as the main one (the keypad submits at that length)
@@ -146,13 +152,18 @@ final class AppLock {
         if hasRestrictedPasscode, pin.count != passcodeLength || PasscodeStore.verify(pin, slot: .restricted) {
             removeRestrictedPasscode()
         }
+        // With library encryption on, the 18+ key must be re-wrapped with the new passcode, so it has to be open.
+        guard Vault.shared.canChangePasscode else { return false }
         guard PasscodeStore.set(pin) else { return false }
         UserDefaults.standard.set(pin.count, forKey: Self.lengthKey)
         hasPasscode = true
+        Vault.shared.passcodeChanged(pin)
         return true
     }
 
     func removePasscode() {
+        guard Vault.shared.canChangePasscode else { return }
+        Vault.shared.passcodeRemoved()
         PasscodeStore.remove()
         removeRestrictedPasscode()
         hasPasscode = false
@@ -180,8 +191,12 @@ final class AppLock {
 
     /// Shows the lock window for the launch lock. Call once the scene exists.
     func launch() {
+        // The interface is rebuilt whenever the library swaps databases, so this must only run once.
+        guard !launched else { return }
+        launched = true
         guard isConfigured else {
             ContentAccess.shared.setRestricted(false)
+            Vault.shared.activate(restricted: false, pin: nil, context: nil)
             return
         }
         if state == .unlocked { lock() } else { apply() }
@@ -190,6 +205,7 @@ final class AppLock {
     func phaseChanged(_ phase: ScenePhase) {
         guard isConfigured else {
             ContentAccess.shared.setRestricted(false)
+            Vault.shared.activate(restricted: false, pin: nil, context: nil)
             if state != .unlocked { setState(.unlocked) }
             return
         }
@@ -218,6 +234,8 @@ final class AppLock {
     }
 
     private func lock() {
+        Vault.shared.deactivate()
+        authContext = nil
         message = nil
         stage = faceIDEnabled ? .biometric : .passcode
         setState(.locked)
@@ -256,6 +274,7 @@ final class AppLock {
                 stage = .passcode
             } else {
                 ContentAccess.shared.setRestricted(false)
+                Vault.shared.activate(restricted: false, pin: nil, context: authContext)
                 setState(.unlocked)
             }
         } else {
@@ -283,6 +302,7 @@ final class AppLock {
             UserDefaults.standard.removeObject(forKey: Self.untilKey)
             message = nil
             ContentAccess.shared.setRestricted(restricted)
+            Vault.shared.activate(restricted: restricted, pin: restricted ? nil : pin, context: nil)
             setState(.unlocked)
             return true
         }
@@ -306,11 +326,16 @@ final class AppLock {
         context.localizedFallbackTitle = ""
         var error: NSError?
         if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
-            if (try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)) == true { return true }
+            if (try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)) == true {
+                authContext = context
+                return true
+            }
             // Locked out after failed scans: let the device passcode take over so you can't get stuck.
             guard LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) == false else { return false }
         }
         let fallback = LAContext()
-        return (try? await fallback.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+        let ok = (try? await fallback.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+        if ok { authContext = fallback }
+        return ok
     }
 }

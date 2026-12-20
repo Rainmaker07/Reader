@@ -18,6 +18,10 @@ struct SettingsView: View {
     @State private var exportingBackup = false
     @State private var importingBackup = false
     @State private var backupMessage: String?
+    @State private var askingBackupPassword = false
+    @State private var backupPassword = ""
+    @State private var pendingRestore: Data?
+    @State private var restorePassword = ""
     @State private var cacheCleared = false
     @State private var cookiesCleared = false
 
@@ -67,17 +71,15 @@ struct SettingsView: View {
             if !access.restricted {
                 Section {
                     Button("Back Up Library…", systemImage: "square.and.arrow.up") {
-                        do {
-                            backupDocument = BackupDocument(data: try BackupManager.make(context: context, manager: manager))
-                            exportingBackup = true
-                        } catch { backupMessage = error.localizedDescription }
+                        backupPassword = ""
+                        askingBackupPassword = true
                     }
                     Button("Restore from Backup…", systemImage: "square.and.arrow.down") { importingBackup = true }
                     if let backupMessage { Text(backupMessage).font(.footnote).foregroundStyle(.secondary) }
                 } header: {
                     Text("Backup")
                 } footer: {
-                    Text("A backup holds your library, shelves, reading progress and the repositories and extensions you installed. Downloaded chapters are not included.")
+                    Text("A backup holds your library, shelves, reading progress and the repositories and extensions you installed. Downloaded chapters are not included. Add a password to encrypt the file; you'll need it to restore, and it can't be recovered.")
                 }
 
             }
@@ -129,6 +131,38 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .mangaNavigation()
+        .alert("Back Up Library", isPresented: $askingBackupPassword) {
+            SecureField("Password", text: $backupPassword)
+            Button("Save Backup") {
+                if Vault.shared.enabled, backupPassword.isEmpty {
+                    backupMessage = "Library encryption is on, so a backup needs a password."
+                    return
+                }
+                do {
+                    backupDocument = BackupDocument(data: try BackupManager.make(context: context, manager: manager, password: backupPassword))
+                    exportingBackup = true
+                } catch { backupMessage = error.localizedDescription }
+                backupPassword = ""
+            }
+            Button("Cancel", role: .cancel) { backupPassword = "" }
+        } message: {
+            Text(Vault.shared.enabled
+                 ? "Choose a password. The backup is encrypted with it."
+                 : "Choose a password to encrypt the backup, or leave it empty for a plain file.")
+        }
+        .alert("Password Needed", isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } })) {
+            SecureField("Password", text: $restorePassword)
+            Button("Restore") {
+                let data = pendingRestore
+                let password = restorePassword
+                pendingRestore = nil
+                restorePassword = ""
+                if let data { restore(data, password: password) }
+            }
+            Button("Cancel", role: .cancel) { restorePassword = "" }
+        } message: {
+            Text("This backup is encrypted. Enter the password you chose when you made it.")
+        }
         .fileExporter(isPresented: $exportingBackup, document: backupDocument, contentType: .json,
                       defaultFilename: "Reader Backup") { result in
             if case .failure(let error) = result { backupMessage = error.localizedDescription }
@@ -141,12 +175,20 @@ struct SettingsView: View {
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     let data = try Data(contentsOf: url)
-                    let r = try await BackupManager.restore(data, context: context, manager: manager)
-                    var text = "Restored \(r.entries) titles, \(r.progress) progress records, \(r.categories) shelves."
-                    if !r.failures.isEmpty { text += " \(r.failures.count) items failed." }
-                    backupMessage = text
+                    if BackupCrypto.isEncrypted(data) { pendingRestore = data } else { restore(data, password: "") }
                 } catch { backupMessage = error.localizedDescription }
             }
+        }
+    }
+
+    private func restore(_ data: Data, password: String) {
+        Task {
+            do {
+                let r = try await BackupManager.restore(data, context: context, manager: manager, password: password)
+                var text = "Restored \(r.entries) titles, \(r.progress) progress records, \(r.categories) shelves."
+                if !r.failures.isEmpty { text += " \(r.failures.count) items failed." }
+                backupMessage = text
+            } catch { backupMessage = error.localizedDescription }
         }
     }
 }

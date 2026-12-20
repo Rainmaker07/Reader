@@ -156,7 +156,7 @@ actor ImageLoader {
         case .data(let data):
             return data
         case .file(let url):
-            return try Data(contentsOf: url)
+            return try FileVault.read(url)
         case .archiveEntry(let archiveURL, let path):
             let archive = try self.archive(at: archiveURL)
             guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
@@ -191,7 +191,7 @@ actor ImageLoader {
     nonisolated static func decodeLocal(_ page: Page, maxDimension: CGFloat) throws -> UIImage {
         switch page {
         case .file(let url):
-            return try decode(try Data(contentsOf: url, options: .alwaysMapped), maxDimension: maxDimension)
+            return try decode(try FileVault.read(url), maxDimension: maxDimension)
         case .data(let data):
             return try decode(data, maxDimension: maxDimension)
         case .archiveEntry(let archiveURL, let path):
