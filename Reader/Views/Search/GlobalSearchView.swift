@@ -11,6 +11,7 @@ struct GlobalSearchView: View {
     @State private var task: Task<Void, Never>?
     @State private var searching = false
     @FocusState private var searchFocused: Bool
+    @AppStorage("search.openKeyboard") private var openKeyboard = false
 
     var body: some View {
         ScrollView {
@@ -33,7 +34,8 @@ struct GlobalSearchView: View {
         .searchable(text: $query, isPresented: $searching, prompt: "Titles")
         .searchFocused($searchFocused)
         .task {
-            // Open the search field with the keyboard as soon as the tab is shown.
+            // Only opens the keyboard when the setting asks for it.
+            guard openKeyboard else { return }
             try? await Task.sleep(for: .milliseconds(250))
             searching = true
             searchFocused = true

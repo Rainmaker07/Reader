@@ -252,7 +252,7 @@ final class Vault {
         guard active else { return }
         pending?.cancel()
         pending = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(8))
             guard !Task.isCancelled else { return }
             self?.flushNow()
         }

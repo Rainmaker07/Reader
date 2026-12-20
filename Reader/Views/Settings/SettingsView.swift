@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("reader.mode") private var readerMode: ReadingMode = .rightToLeft
     @AppStorage("reader.keepAwake") private var keepAwake = true
     @AppStorage("content.showAdult") private var showAdult = false
+    @AppStorage("search.openKeyboard") private var searchKeyboard = false
     @AppStorage("library.autoAddLocal") private var autoAddLocal = true
     @AppStorage("library.autoRefresh") private var autoRefresh = true
     @AppStorage(LibraryUpdater.notifyKey) private var notifyUpdates = false
@@ -32,6 +33,7 @@ struct SettingsView: View {
                     ForEach(ReadingMode.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
                 }
                 Toggle("Keep Screen Awake", isOn: $keepAwake)
+                Toggle("Open Keyboard in Search", isOn: $searchKeyboard)
             }
 
             Section {

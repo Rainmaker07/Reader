@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1]
+
+### Changed
+- Search is a regular tab in the bar again, not a separate pill.
+- Opening the Search tab no longer pops up the keyboard. Settings has "Open Keyboard in Search" to bring the old behaviour back.
+- Smoother reading with library encryption on: the sealed library is saved a few seconds after the last change instead of after every page turn.
+
 ## [0.4.0]
 
 ### Added
