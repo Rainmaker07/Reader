@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.3]
+
+### Changed
+- The app is now called Hardback on the Home Screen and in TestFlight. Nothing else changed: the bundle identifier, project and code names stay as they were.
+
 ## [0.4.2]
 
 ### Added
