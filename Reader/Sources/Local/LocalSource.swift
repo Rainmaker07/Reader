@@ -3,7 +3,7 @@ import PDFKit
 import UIKit
 
 /// Reads your own files: Documents/<Series>/<volume or chapter>.cbz|.zip|.pdf or folders of images.
-/// The Documents folder is visible in the Files app ("On My iPhone › Reader"), so you can drop files there too.
+/// The Documents folder is visible in the Files app ("On My iPhone › Hardback"), so you can drop files there too.
 final class LocalSource: MangaSource, @unchecked Sendable {
     static let sourceId = "local"
 

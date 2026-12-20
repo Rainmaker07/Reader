@@ -30,7 +30,7 @@ struct ExtensionsView: View {
             } header: {
                 Text("Repositories")
             } footer: {
-                Text("Reader includes no third-party sources. Add a Paperback (versioning.json) or Aidoku (index.min.json) repository you trust. Only use sources you have the rights to read.")
+                Text("Hardback includes no third-party sources. Add a Paperback (versioning.json) or Aidoku (index.min.json) repository you trust. Only use sources you have the rights to read.")
             }
 
             let installedList = manager.installed.filter { access.allows(sourceInfo: $0.info) }

@@ -28,7 +28,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Reader") {
+            Section("Reading") {
                 Picker("Default Mode", selection: $readerMode) {
                     ForEach(ReadingMode.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
                 }
@@ -38,11 +38,11 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Add Imported Files Automatically", isOn: $autoAddLocal)
-                LabeledContent("Folder", value: "Files › On My iPhone › Reader")
+                LabeledContent("Folder", value: "Files › On My iPhone › Hardback")
             } header: {
                 Text("Local Library")
             } footer: {
-                Text("Put one folder per series in the Reader folder. CBZ, ZIP, PDF and folders of images are supported.")
+                Text("Put one folder per series in the Hardback folder. CBZ, ZIP, PDF and folders of images are supported.")
             }
 
             Section {
@@ -67,7 +67,7 @@ struct SettingsView: View {
             } header: {
                 Text("Network")
             } footer: {
-                Text(rateMode.detail + " Reader also slows down by itself when a site answers \"too many requests\".")
+                Text(rateMode.detail + " Hardback also slows down by itself when a site answers \"too many requests\".")
             }
 
             if !access.restricted {
@@ -128,7 +128,7 @@ struct SettingsView: View {
             } header: {
                 Text("About")
             } footer: {
-                Text("Reader ships without third-party sources. Repositories you add are your responsibility.")
+                Text("Hardback ships without third-party sources. Repositories you add are your responsibility.")
             }
         }
         .navigationTitle("Settings")
@@ -166,7 +166,7 @@ struct SettingsView: View {
             Text("This backup is encrypted. Enter the password you chose when you made it.")
         }
         .fileExporter(isPresented: $exportingBackup, document: backupDocument, contentType: .json,
-                      defaultFilename: "Reader Backup") { result in
+                      defaultFilename: "Hardback Backup") { result in
             if case .failure(let error) = result { backupMessage = error.localizedDescription }
             else { backupMessage = "Backup saved." }
         }

@@ -355,7 +355,7 @@ final class Vault {
     /// Encrypts the library. Returns an error message, or nil on success. The old database is removed at the next launch.
     func enable(pin: String?) async -> String? {
         guard !enabled, !working else { return "Library encryption is already on." }
-        guard !ContentAccess.shared.restricted else { return "Open Reader with your main passcode to do this." }
+        guard !ContentAccess.shared.restricted else { return "Open Hardback with your main passcode to do this." }
         let lock = AppLock.shared
         if lock.hasPasscode, pin == nil || !lock.checkPasscode(pin ?? "") { return "Enter your passcode to continue." }
         working = true
@@ -435,9 +435,9 @@ final class Vault {
     /// Decrypts the library back into a normal database. Returns an error message, or nil on success.
     func disable() async -> String? {
         guard enabled, active, !working else { return "Unlock the library first." }
-        guard adultLoaded else { return "Open Reader with your main passcode to turn this off, so your 18+ titles can be restored too." }
+        guard adultLoaded else { return "Open Hardback with your main passcode to turn this off, so your 18+ titles can be restored too." }
         guard !UserDefaults.standard.bool(forKey: Self.legacyKey) else {
-            return "Close and reopen Reader once first, then try again."
+            return "Close and reopen Hardback once first, then try again."
         }
         working = true
         defer { working = false }
@@ -485,8 +485,8 @@ final class Vault {
         let adult = ContentAccess.shared.isAdult(sourceId: manga.sourceId, manga: manga)
         guard let key = VaultKeys.shared.key(adult: adult) else {
             throw SourceError(adult
-                ? "Open Reader with your main passcode to download this title."
-                : "Unlock Reader to download this title.")
+                ? "Open Hardback with your main passcode to download this title."
+                : "Unlock Hardback to download this title.")
         }
         return FileVault.Sealing(adult: adult, key: key)
     }

@@ -61,7 +61,7 @@ struct LibraryEncryptionView: View {
             } header: {
                 Text("How It Works")
             } footer: {
-                Text("Not covered: files you add to Reader's Documents folder yourself, and data saved by extensions. Turning encryption on removes the old unencrypted database the next time you open the app.")
+                Text("Not covered: files you add to Hardback's Documents folder yourself, and data saved by extensions. Turning encryption on removes the old unencrypted database the next time you open the app.")
             }
         }
         .navigationTitle("Library Encryption")
@@ -94,7 +94,7 @@ struct LibraryEncryptionView: View {
         case .enable:
             Task {
                 message = await vault.enable(pin: lock.hasPasscode ? typed : nil)
-                if message == nil { message = "Your library is encrypted. Reopen Reader once to remove the old copy." }
+                if message == nil { message = "Your library is encrypted. Reopen Hardback once to remove the old copy." }
             }
         case .unlockAdult:
             message = vault.unlockAdult(pin: typed) ? "18+ titles unlocked." : "That didn't unlock them. Check your passcode."

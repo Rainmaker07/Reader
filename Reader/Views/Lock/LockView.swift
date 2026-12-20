@@ -81,7 +81,7 @@ struct LockView: View {
         VStack(spacing: 22) {
             Spacer()
             Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.tint)
-            Text(lock.stage == .passcode && lock.needsBoth ? "Enter Passcode" : "Reader Is Locked")
+            Text(lock.stage == .passcode && lock.needsBoth ? "Enter Passcode" : "Hardback Is Locked")
                 .font(.title2.weight(.semibold))
 
             TimelineView(.periodic(from: .now, by: 1)) { _ in

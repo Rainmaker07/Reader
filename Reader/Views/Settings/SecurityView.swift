@@ -34,7 +34,7 @@ struct SecurityView: View {
             } header: {
                 Text("Unlock With")
             } footer: {
-                Text(lock.isConfigured ? "Reader locks when you leave it." : "Turn on one or both to lock the app.")
+                Text(lock.isConfigured ? "Hardback locks when you leave it." : "Turn on one or both to lock the app.")
             }
 
             if lock.hasPasscode {
@@ -48,7 +48,7 @@ struct SecurityView: View {
                 } header: {
                     Text("Restricted Passcode")
                 } footer: {
-                    Text("A second passcode that opens Reader with 18+ content hidden: adult extensions, library titles, history and downloads stay out of sight, and so do the settings that could undo this. Your main passcode opens everything, and so does \(lock.biometryName) unless \"Both required\" is on, where the passcode you type decides. It must be different from the main one and the same length.")
+                    Text("A second passcode that opens Hardback with 18+ content hidden: adult extensions, library titles, history and downloads stay out of sight, and so do the settings that could undo this. Your main passcode opens everything, and so does \(lock.biometryName) unless \"Both required\" is on, where the passcode you type decides. It must be different from the main one and the same length.")
                 }
             }
 
@@ -84,7 +84,7 @@ struct SecurityView: View {
                         Text("15 minutes").tag(900.0)
                     }
                 } footer: {
-                    Text("How long Reader can stay in the background before it asks again. The app switcher always shows a blank screen.")
+                    Text("How long Hardback can stay in the background before it asks again. The app switcher always shows a blank screen.")
                 }
             }
         }

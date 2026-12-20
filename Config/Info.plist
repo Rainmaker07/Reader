@@ -14,7 +14,7 @@
 		<string>io.github.rainmaker07.reader.refresh</string>
 	</array>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Reader uses Face ID to keep your library private.</string>
+	<string>Hardback uses Face ID to keep your library private.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

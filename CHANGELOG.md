@@ -3,7 +3,8 @@
 ## [0.4.3]
 
 ### Changed
-- The app is now called Hardback on the Home Screen and in TestFlight. Nothing else changed: the bundle identifier, project and code names stay as they were.
+- The app is now called Hardback: on the Home Screen, in TestFlight, in the Face ID prompt, in the Files folder and in every message you see in the app. The bundle identifier, project and code names stay as they were.
+- A more realistic app icon (light and dark): paper pages with depth and shadows, frosted-glass pages behind, and recessed panels, with the panels now centred on the page.
 
 ## [0.4.2]
 

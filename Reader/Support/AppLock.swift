@@ -135,7 +135,7 @@ final class AppLock {
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
             return error?.localizedDescription ?? "\(biometryName) isn't available on this device."
         }
-        guard await evaluate(reason: "Turn on \(biometryName) for Reader") else { return "\(biometryName) didn't recognise you." }
+        guard await evaluate(reason: "Turn on \(biometryName) for Hardback") else { return "\(biometryName) didn't recognise you." }
         UserDefaults.standard.set(true, forKey: Self.faceIDKey)
         Vault.shared.refreshBiometricItem()
         return nil
@@ -268,7 +268,7 @@ final class AppLock {
 
     func attemptBiometric() async {
         guard state == .locked, stage == .biometric, faceIDEnabled, !authenticating else { return }
-        if await evaluate(reason: "Unlock Reader") {
+        if await evaluate(reason: "Unlock Hardback") {
             message = nil
             if needsBoth {
                 stage = .passcode

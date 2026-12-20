@@ -342,7 +342,7 @@ enum BackupManager {
             data = try BackupCrypto.decrypt(data, password: password)
         }
         guard let backup = try? JSONDecoder.iso.decode(Backup.self, from: data) else {
-            throw SourceError("That file isn't a Reader backup.")
+            throw SourceError("That file isn't a Hardback backup.")
         }
         var result = merge(backup, into: context)
 

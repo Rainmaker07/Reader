@@ -164,7 +164,7 @@ extension SourceSettingsView {
         } header: {
             Text("Privacy")
         } footer: {
-            Text("Reader looks at where an extension sends requests while you use it, and at web addresses in its code, and flags analytics or telemetry and data sent to other sites. It can only flag what it recognises, so \"nothing seen\" is not a guarantee. What an extension sends is up to its author.")
+            Text("Hardback looks at where an extension sends requests while you use it, and at web addresses in its code, and flags analytics or telemetry and data sent to other sites. It can only flag what it recognises, so \"nothing seen\" is not a guarantee. What an extension sends is up to its author.")
         }
     }
 }
