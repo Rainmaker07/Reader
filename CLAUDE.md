@@ -10,3 +10,4 @@ Current version: 0.4.0.
 ## Workflow
 - Only push (which starts the CI build) when the user says "run".
 - When a build on `claude/great-planck-l5plwu` is green, fast-forward `main` to that exact commit.
+- When the user says "run testflight": do everything "run" does (push, wait for green, fast-forward `main`), then start the TestFlight upload with `gh api -X POST repos/rainmaker07/reader/actions/workflows/testflight.yml/dispatches -f ref=claude/great-planck-l5plwu` and report the result. Only then, never on a plain "run".
