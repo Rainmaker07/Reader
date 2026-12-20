@@ -1,15 +1,46 @@
 import Foundation
+import WebKit
 
 /// Shared networking for every source runtime. Cookies are shared with web views via HTTPCookieStorage.
 enum HTTP {
-    /// Mobile Safari's User-Agent for this device's iOS version. The Cloudflare web view uses the same string,
-    /// because `cf_clearance` cookies only work for the User-Agent that earned them.
-    static let userAgent: String = {
+    /// The User-Agent every request and every web view uses. `cf_clearance` cookies only work for the exact
+    /// User-Agent that earned them, and Cloudflare also compares it with what the browser really is. So it is
+    /// read from WebKit itself (`detectUserAgent`) instead of being built by hand; the built string below is
+    /// only a fallback until that has run.
+    static var userAgent: String { agent.value }
+
+    private final class Agent: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = UserDefaults.standard.string(forKey: "http.webkitUserAgent") ?? HTTP.builtUserAgent
+        var value: String {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        func set(_ new: String) {
+            lock.lock()
+            stored = new
+            lock.unlock()
+        }
+    }
+
+    private static let agent = Agent()
+
+    private static let builtUserAgent: String = {
         let v = ProcessInfo.processInfo.operatingSystemVersion
         let os = "\(v.majorVersion)_\(v.minorVersion)" + (v.patchVersion > 0 ? "_\(v.patchVersion)" : "")
         return "Mozilla/5.0 (iPhone; CPU iPhone OS \(os) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
             + "Version/\(v.majorVersion).\(v.minorVersion) Mobile/15E148 Safari/604.1"
     }()
+
+    /// Asks a web view for Safari's real User-Agent. Call once at launch, on the main thread.
+    @MainActor
+    static func detectUserAgent() {
+        let view = WKWebView(frame: .zero)
+        guard let real = view.value(forKey: "userAgent") as? String, real.hasPrefix("Mozilla/") else { return }
+        agent.set(real)
+        UserDefaults.standard.set(real, forKey: "http.webkitUserAgent")
+    }
 
     /// Set this header (any value) on a request to skip the Cloudflare web view for it. It is not sent.
     static let noChallengeHeader = "X-Reader-No-Challenge"
@@ -21,7 +52,6 @@ enum HTTP {
         config.requestCachePolicy = .useProtocolCachePolicy
         config.urlCache = URLCache(memoryCapacity: 32 << 20, diskCapacity: 512 << 20)
         config.timeoutIntervalForRequest = 30
-        config.httpAdditionalHeaders = ["User-Agent": userAgent]
         return URLSession(configuration: config)
     }()
 
@@ -92,6 +122,14 @@ enum HTTP {
             }
         } else if request.value(forHTTPHeaderField: "User-Agent") == nil {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        // Cloudflare's bot checks look at the whole header set, and URLSession sends very few headers on its own.
+        if request.value(forHTTPHeaderField: "Accept-Language") == nil {
+            request.setValue(Locale.preferredLanguages.prefix(3).joined(separator: ", "), forHTTPHeaderField: "Accept-Language")
+        }
+        if request.value(forHTTPHeaderField: "Accept") == nil, request.httpMethod ?? "GET" == "GET",
+           let url = request.url, Cloudflare.clearance(for: url) != nil {
+            request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         }
         let (data, response) = try await session.data(for: request)
         let http = response as? HTTPURLResponse

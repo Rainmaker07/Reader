@@ -7,6 +7,7 @@ struct ReaderApp: App {
     @State private var host = ContainerHost.shared
 
     init() {
+        HTTP.detectUserAgent()
         BackgroundRefresh.register()
     }
 

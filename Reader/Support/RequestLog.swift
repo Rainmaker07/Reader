@@ -14,6 +14,15 @@ final class RequestLog: @unchecked Sendable {
         var requestBody: String?
         var response: String?
         var error: String?
+
+        /// Plain text of this one request, for copying.
+        var text: String {
+            var lines = ["\(method) \(url)"]
+            lines.append(error.map { "error: \($0)" } ?? "status: \(status.map(String.init) ?? "?")")
+            if let requestBody { lines.append("body: \(requestBody)") }
+            if let response { lines.append("response: \(response)") }
+            return lines.joined(separator: "\n")
+        }
     }
 
     private let lock = NSLock()
@@ -49,12 +58,6 @@ final class RequestLog: @unchecked Sendable {
 
     /// Plain text of the log, for copying into a bug report.
     func text(for sourceId: String) -> String {
-        entries(for: sourceId).map { e in
-            var lines = ["\(e.method) \(e.url)"]
-            lines.append(e.error.map { "error: \($0)" } ?? "status: \(e.status.map(String.init) ?? "?")")
-            if let body = e.requestBody { lines.append("body: \(body)") }
-            if let response = e.response { lines.append("response: \(response)") }
-            return lines.joined(separator: "\n")
-        }.joined(separator: "\n\n")
+        entries(for: sourceId).map(\.text).joined(separator: "\n\n")
     }
 }

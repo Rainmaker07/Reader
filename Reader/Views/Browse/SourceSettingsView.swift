@@ -481,6 +481,15 @@ struct RequestLogView: View {
                     if let response = entry.response { detail("Got", response) }
                 }
                 .padding(.vertical, 2)
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button("Copy Request", systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.text }
+                    Button("Copy URL", systemImage: "link") { UIPasteboard.general.string = entry.url }
+                }
+                .swipeActions(edge: .trailing) {
+                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.text }
+                        .tint(.indigo)
+                }
             }
         }
         .navigationTitle("Request Log")

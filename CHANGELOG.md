@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.2]
+
+### Added
+- Request Log: copy a single request. Swipe an entry left, or press and hold it, to copy that request (or just its address).
+
+### Fixed
+- Sites behind a Cloudflare check that kept answering 403 even after the check was passed (for example manhwa-raw.com). Reader now takes its User-Agent from Safari's web engine itself instead of building one by hand, so the check, the cookie it grants and the later requests all match what Cloudflare expects. Requests also send a language header, and page requests to checked sites send an Accept header like a browser. If a site still blocks you after this update, clear its cookies (Settings › Network) and open it once more.
+
 ## [0.4.1]
 
 ### Changed
