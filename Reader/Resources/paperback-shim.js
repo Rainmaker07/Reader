@@ -238,10 +238,21 @@
     } catch (e) { return null; }
   };
 
+  // Some sites answer 404 for an address without the closing slash (WordPress normally redirects to it).
+  const madaraSlashFallback = async (req, raw) => {
+    try {
+      if (raw.status !== 404 || String(req.method || 'GET').toUpperCase() !== 'GET') return null;
+      const m = /^(https?:\/\/[^/?#]+(?:\/[^/?#.]+)+)(\?[^#]*)?$/.exec(req.url);
+      if (!m) return null;
+      const retry = await nativeFetch(Object.assign({}, req, { url: m[1] + '/' + (m[2] || '') }));
+      return retry.status >= 200 && retry.status < 300 ? retry : null;
+    } catch (e) { return null; }
+  };
+
   const fetchWithFallbacks = async (req) => {
     const raw = await nativeFetch(req);
     return (await madaraChapterFallback(req, raw)) || (await madaraFirstPageFallback(req, raw))
-      || (await madaraSearchFallback(req, raw)) || raw;
+      || (await madaraSlashFallback(req, raw)) || (await madaraSearchFallback(req, raw)) || raw;
   };
 
   const b64ToBytes = (b64) => binaryToBytes(g.atob(b64 || ''));

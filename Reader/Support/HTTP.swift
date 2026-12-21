@@ -84,7 +84,23 @@ enum HTTP {
             response = try await throttled(request, minInterval: minInterval, image: image)
         }
 
-        guard interactive, Cloudflare.isChallenge(response), let url = request.url else { return response }
+        // A page that sets a cookie with JavaScript before the site gives real answers: run it once, then retry.
+        if interactive, let url = request.url, !image, JSChallenge.needed(for: response, url: url), await JSChallenge.shared.pass(url: url) {
+            response = try await throttled(request, minInterval: minInterval, image: image)
+        }
+
+        // Image servers often refuse a request that doesn't say which page it comes from.
+        if image, response.status == 403, request.value(forHTTPHeaderField: "Referer") == nil,
+           let referer = refererRoot(for: request.url) {
+            var withReferer = request
+            withReferer.setValue(referer, forHTTPHeaderField: "Referer")
+            let retry = try await throttled(withReferer, minInterval: minInterval, image: image)
+            if (200..<400).contains(retry.status) { return retry }
+        }
+
+        // A plain "Forbidden" for an image isn't a bot check; only open the check page for a real one.
+        let blocked = image ? Cloudflare.isStrongChallenge(response) : Cloudflare.isChallenge(response)
+        guard interactive, blocked, let url = request.url else { return response }
         guard await CloudflareSolver.shared.solve(url: url) else { return response }
         var retried = try await throttled(request, minInterval: minInterval, image: image)
         if Cloudflare.isChallenge(retried), let host = url.host()?.lowercased() {
@@ -98,6 +114,14 @@ enum HTTP {
             }
         }
         return retried
+    }
+
+    /// `https://example.com/` for `https://cdn.example.com/a.jpg`: the site an image belongs to.
+    private static func refererRoot(for url: URL?) -> String? {
+        guard let url, let scheme = url.scheme, let host = url.host() else { return nil }
+        var labels = host.split(separator: ".").map(String.init)
+        if labels.count > 2 { labels.removeFirst() }
+        return "\(scheme)://\(labels.joined(separator: "."))/"
     }
 
     private static func isRateLimited(_ response: Response) -> Bool {

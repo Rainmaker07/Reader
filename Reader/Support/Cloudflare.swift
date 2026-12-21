@@ -37,6 +37,14 @@ enum Cloudflare {
         return response.data.count < 128 * 1024 && (type.contains("html") || type.isEmpty) && looksLikeChallenge(body)
     }
 
+    /// A definite Cloudflare check (not just any refusal): used where a plain "Forbidden" is common, such as images.
+    static func isStrongChallenge(_ response: HTTP.Response) -> Bool {
+        guard [403, 429, 503].contains(response.status) else { return false }
+        if response.headers.contains(where: { $0.key.lowercased() == "cf-mitigated" && $0.value.lowercased() == "challenge" }) { return true }
+        let body = String(decoding: response.data.prefix(64 * 1024), as: UTF8.self)
+        return body.contains("<title>Just a moment") || body.contains("challenge-platform") || body.contains("cf_chl_")
+    }
+
     /// The `cf_clearance` cookie stored for a host, if any.
     static func clearance(for url: URL) -> HTTPCookie? {
         HTTPCookieStorage.shared.cookies(for: url)?.first { $0.name == "cf_clearance" }

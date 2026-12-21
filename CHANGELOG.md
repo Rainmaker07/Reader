@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.6]
+
+### Fixed
+- Sites that only give real answers to clients that run JavaScript (manhwa-raw.com sets a `mpo_jsok` cookie from a script in its pages, and until then answers with odd 404, 410 and 403 pages). When a page carries such a script and the cookie is missing, Reader opens the page once in a hidden web view so the script runs, keeps the cookie it sets, and sends the request again.
+- Covers and pages that answered 403 because the image server wanted to know which site asked: Reader now retries with a Referer for the site. A plain "Forbidden" for an image no longer opens the Cloudflare check window.
+- Titles whose address 404s without a closing slash (the chapter list of "Heart-Pounding S-Matching" on manhwa-raw.com): Reader retries with the slash.
+
 ## [0.4.5]
 
 ### Fixed
