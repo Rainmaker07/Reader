@@ -189,9 +189,46 @@
     } catch (e) { return null; }
   };
 
+  // Some Madara sites answer 404 for the first listing page spelled `/page/1/` (the plain address works).
+  const madaraFirstPageFallback = async (req, raw) => {
+    try {
+      if (raw.status !== 404 || String(req.method || 'GET').toUpperCase() !== 'GET') return null;
+      const m = /^(https?:\/\/[^/?#]+)(\/(?:[^/?#]+\/)*?)page\/1\/?(\?[^#]*)?$/.exec(req.url);
+      if (!m) return null;
+      const retry = await nativeFetch(Object.assign({}, req, { url: m[1] + m[2] + (m[3] || '') }));
+      return retry.status >= 200 && retry.status < 300 ? retry : null;
+    } catch (e) { return null; }
+  };
+
+  // Some Madara sites have closed `/?s=<text>&post_type=wp-manga` (HTTP 410/404) and search at
+  // `/search/<token>/<text>/` instead, where the token is written into the site's own pages.
+  const searchTokens = new Map();
+  const madaraSearchFallback = async (req, raw) => {
+    try {
+      if (![404, 410].includes(raw.status) || String(req.method || 'GET').toUpperCase() !== 'GET') return null;
+      const m = /^(https?:\/\/[^/?#]+)(?:\/page\/(\d+)\/?)?\/?\?([^#]*)$/.exec(req.url);
+      if (!m || !/(?:^|&)post_type=wp-manga(?:&|$)/.test(m[3])) return null;
+      const q = /(?:^|&)s=([^&]*)/.exec(m[3]);
+      if (!q) return null;
+      const origin = m[1];
+      const headers = Object.assign({}, req.headers || {});
+      if (!searchTokens.has(origin)) {
+        const home = await nativeFetch({ url: origin + '/', method: 'GET', headers });
+        const t = /\/search\/([A-Za-z0-9_-]{4,32})\//.exec(home.text || '');
+        searchTokens.set(origin, t ? t[1] : null);
+      }
+      const token = searchTokens.get(origin);
+      if (!token) return null;
+      const page = m[2] && m[2] !== '1' ? 'page/' + m[2] + '/' : '';
+      const retry = await nativeFetch(Object.assign({}, req, { url: origin + '/search/' + token + '/' + q[1] + '/' + page }));
+      return retry.status >= 200 && retry.status < 300 ? retry : null;
+    } catch (e) { return null; }
+  };
+
   const fetchWithFallbacks = async (req) => {
     const raw = await nativeFetch(req);
-    return (await madaraChapterFallback(req, raw)) || raw;
+    return (await madaraChapterFallback(req, raw)) || (await madaraFirstPageFallback(req, raw))
+      || (await madaraSearchFallback(req, raw)) || raw;
   };
 
   const b64ToBytes = (b64) => binaryToBytes(g.atob(b64 || ''));
