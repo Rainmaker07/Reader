@@ -4,7 +4,7 @@
 
 ### Fixed
 - WordPress "Madara" sources whose first listing page only works without `/page/1/` (it answers 404, so the list came up empty, e.g. manhwa-raw.com): Reader now retries the plain address.
-- Madara sources that closed the old `?s=…&post_type=wp-manga` search (HTTP 410 "Content removed") and search at `/search/<code>/<text>/` instead: Reader reads the code from the site's home page and searches there.
+- Madara sources that closed the old `?s=…&post_type=wp-manga` search (HTTP 410 "Content removed") and search at `/search/<code>/<text>/` instead: Reader reads the code from the site's home page (or its own scripts) and searches there.
 
 ## [0.4.4]
 

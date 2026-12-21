@@ -214,7 +214,20 @@
       const headers = Object.assign({}, req.headers || {});
       if (!searchTokens.has(origin)) {
         const home = await nativeFetch({ url: origin + '/', method: 'GET', headers });
-        const t = /\/search\/([A-Za-z0-9_-]{4,32})\//.exec(home.text || '');
+        const find = (text) => /\/search\/([A-Za-z0-9_-]{4,32})\//.exec(text || '');
+        let t = find(home.text);
+        if (!t) {
+          // The address may be built by one of the site's own scripts: look in the first few.
+          const scripts = [];
+          String(home.text || '').replace(/<script[^>]+src=["']([^"']+)["']/gi, (_, src) => { scripts.push(src); return ''; });
+          const own = scripts.map((src) => (src.startsWith('//') ? 'https:' + src : src.startsWith('/') ? origin + src : src))
+            .filter((src) => src.indexOf(origin) === 0 && !/jquery|wp-includes|wp-emoji/i.test(src)).slice(0, 6);
+          for (const src of own) {
+            const js = await nativeFetch({ url: src, method: 'GET', headers });
+            t = find(js.text);
+            if (t) break;
+          }
+        }
         searchTokens.set(origin, t ? t[1] : null);
       }
       const token = searchTokens.get(origin);
