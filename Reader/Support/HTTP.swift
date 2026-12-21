@@ -36,10 +36,15 @@ enum HTTP {
     /// Asks a web view for Safari's real User-Agent. Call once at launch, on the main thread.
     @MainActor
     static func detectUserAgent() {
+        // It only changes with iOS itself, and starting a web view slows the launch down, so ask once per iOS version.
+        let system = ProcessInfo.processInfo.operatingSystemVersionString
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: "http.webkitUserAgent.system") == system, defaults.string(forKey: "http.webkitUserAgent") != nil { return }
         let view = WKWebView(frame: .zero)
         guard let real = view.value(forKey: "userAgent") as? String, real.hasPrefix("Mozilla/") else { return }
         agent.set(real)
-        UserDefaults.standard.set(real, forKey: "http.webkitUserAgent")
+        defaults.set(real, forKey: "http.webkitUserAgent")
+        defaults.set(system, forKey: "http.webkitUserAgent.system")
     }
 
     /// Set this header (any value) on a request to skip the Cloudflare web view for it. It is not sent.
@@ -131,19 +136,19 @@ enum HTTP {
 
     private static func throttled(_ request: URLRequest, minInterval: TimeInterval?, image: Bool) async throws -> Response {
         guard let host = request.url?.host()?.lowercased() else { return try await perform(request) }
-        await RateLimiter.shared.acquire(host, minInterval: minInterval, image: image)
+        let counted = await RateLimiter.shared.acquire(host, minInterval: minInterval, image: image)
         do {
             let response = try await perform(request)
-            await RateLimiter.shared.release(host, image: image)
+            if counted { await RateLimiter.shared.release(host, image: image) }
             return response
         } catch {
-            await RateLimiter.shared.release(host, image: image)
+            if counted { await RateLimiter.shared.release(host, image: image) }
             throw error
         }
     }
 
     private static func perform(_ request: URLRequest) async throws -> Response {
-        if let host = request.url?.host()?.lowercased(), await WebFetch.shared.handles(host),
+        if let host = request.url?.host()?.lowercased(), WebFetch.handles(host),
            let response = await WebFetch.shared.fetch(request) {
             return response
         }

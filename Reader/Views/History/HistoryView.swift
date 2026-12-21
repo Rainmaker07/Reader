@@ -46,7 +46,7 @@ struct HistoryView: View {
                 Menu {
                     Button("Clear History", systemImage: "trash", role: .destructive) {
                         // Hidden records stay: clearing from the restricted profile only clears what it can see.
-                        records.forEach { context.delete($0) }
+                        delete(records)
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -87,6 +87,14 @@ struct HistoryView: View {
 
     private func remove(_ record: ChapterProgress) {
         let key = record.mangaKey
-        records.filter { $0.mangaKey == key }.forEach { context.delete($0) }
+        delete(records.filter { $0.mangaKey == key })
+    }
+
+    /// The history is also what marks chapters as read, so the library's unread counts are worked out again.
+    private func delete(_ gone: [ChapterProgress]) {
+        let keys = Set(gone.map(\.mangaKey))
+        gone.forEach { context.delete($0) }
+        try? context.save()
+        LibraryUpdater.recount(context: context, keys: keys)
     }
 }

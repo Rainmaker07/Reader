@@ -63,10 +63,10 @@ final class AidokuRuntime: @unchecked Sendable {
         var int: Int64? {
             switch self {
             case .int(let i): i
-            case .float(let f): Int64(f)
+            case .float(let f): f.clampedInt64
             case .bool(let b): b ? 1 : 0
-            case .string(let s): Int64(s.trimmingCharacters(in: .whitespaces)) ?? Double(s.trimmingCharacters(in: .whitespaces)).map { Int64($0) }
-            case .date(let d): Int64(d)
+            case .string(let s): Int64(s.trimmingCharacters(in: .whitespaces)) ?? Double(s.trimmingCharacters(in: .whitespaces)).map { $0.clampedInt64 }
+            case .date(let d): d.clampedInt64
             default: nil
             }
         }
@@ -155,10 +155,11 @@ final class AidokuRuntime: @unchecked Sendable {
             } catch { failure = error }
         }
         if let failure { throw failure }
+        _ = exports // settle the lazy value before other threads can see it
     }
 
-    var exports: Set<String> { Set(engine.binary.exports.keys) }
-    var exportParamCount: [String: Int] { engine.binary.exports.mapValues { $0.params.count } }
+    /// The functions the module offers. Read once: views and every image request ask for it.
+    private(set) lazy var exports: Set<String> = Set(engine.binary.exports.keys)
 
     /// Runs `body` on the runtime's queue. Host values created during the call are released afterwards.
     func run<T>(_ body: @escaping (AidokuRuntime) throws -> T) async throws -> T {
@@ -246,6 +247,7 @@ final class AidokuRuntime: @unchecked Sendable {
         case ("std", "object_get"): return put(value(a[0].i32)?[str(1, 2)])
         case ("std", "object_set"):
             if case .object(var o)? = value(a[0].i32), let v = value(a[3].i32) {
+                values[a[0].i32] = .null // drop the table's copy so the edit below happens in place
                 o[str(1, 2)] = v
                 values[a[0].i32] = .object(o)
             }
@@ -268,12 +270,14 @@ final class AidokuRuntime: @unchecked Sendable {
             return put(arr[a[1].int])
         case ("std", "array_set"):
             if case .array(var arr)? = value(a[0].i32), a[1].int >= 0, a[1].int < arr.count, let v = value(a[2].i32) {
+                values[a[0].i32] = .null
                 arr[a[1].int] = v
                 values[a[0].i32] = .array(arr)
             }
             return []
         case ("std", "array_append"):
             if case .array(var arr)? = value(a[0].i32), let v = value(a[1].i32) {
+                values[a[0].i32] = .null
                 arr.append(v)
                 values[a[0].i32] = .array(arr)
             }
@@ -499,7 +503,7 @@ final class AidokuRuntime: @unchecked Sendable {
         case .success(let response):
             request.response = response
             RequestLog.shared.add(sourceId, method: request.method, url: request.url, status: response.status,
-                                  body: request.body.map { String(decoding: $0, as: UTF8.self) }, response: response.text)
+                                  body: request.body.map { String(decoding: $0.prefix(2048), as: UTF8.self) }, response: RequestLog.excerpt(response.data))
         case .failure(let error):
             RequestLog.shared.add(sourceId, method: request.method, url: request.url, status: nil, body: nil,
                                   response: nil, error: error.localizedDescription)
@@ -514,10 +518,32 @@ final class AidokuRuntime: @unchecked Sendable {
     }
 
     static func parseDate(_ string: String, format: String, locale: String, timeZone: String) -> Double? {
-        let f = DateFormatter()
-        f.dateFormat = format
-        f.locale = Locale(identifier: locale.isEmpty ? "en_US_POSIX" : locale)
-        if !timeZone.isEmpty { f.timeZone = TimeZone(identifier: timeZone) ?? TimeZone(abbreviation: timeZone) }
-        return f.date(from: string.trimmingCharacters(in: .whitespacesAndNewlines))?.timeIntervalSince1970
+        let zone = timeZone.isEmpty ? TimeZone.current : TimeZone(identifier: timeZone) ?? TimeZone(abbreviation: timeZone) ?? .current
+        return SourceDates.parse(string, format: format, locale: locale, zone: zone)?.timeIntervalSince1970
+    }
+}
+
+/// Reads the dates sources find on pages. Making a `DateFormatter` is slow and a chapter list needs one date per
+/// row, so formatters are kept and reused.
+enum SourceDates {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var formatters: [String: DateFormatter] = [:]
+
+    static func parse(_ text: String, format: String, locale: String, zone: TimeZone) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = "\(format)|\(locale)|\(zone.identifier)"
+        let formatter: DateFormatter
+        if let known = formatters[key] {
+            formatter = known
+        } else {
+            formatter = DateFormatter()
+            formatter.locale = Locale(identifier: locale.isEmpty ? "en_US_POSIX" : locale)
+            formatter.dateFormat = format
+            formatter.timeZone = zone
+            if formatters.count >= 50 { formatters.removeAll() }
+            formatters[key] = formatter
+        }
+        return formatter.date(from: text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }

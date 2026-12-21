@@ -39,6 +39,8 @@ final class Vault {
     private var sticky: Set<String> = []
     private var observer: NSObjectProtocol?
     private var pending: Task<Void, Never>?
+    /// Only one save writes the files at a time, and only while the library it read is still the open one.
+    nonisolated private static let writer = VaultWriter()
 
     private init() {
         if enabled { wipeCaches() }
@@ -82,7 +84,7 @@ final class Vault {
     /// Splits the library into everyday and 18+ parts. Anything already known to be adult stays adult.
     nonisolated static func split(_ full: Backup, sticky: Set<String>,
                                   isAdult: (_ sourceId: String, _ manga: Manga?) -> Bool) -> (sfw: Backup, adult: Backup) {
-        func manga(_ data: Data?) -> Manga? { data.flatMap { try? JSONDecoder().decode(Manga.self, from: $0) } }
+        func manga(_ data: Data?) -> Manga? { data.flatMap { MangaCoder.decode($0) } }
         var sfw = Backup(), adult = Backup()
         sfw.createdAt = full.createdAt
         adult.createdAt = full.createdAt
@@ -176,6 +178,7 @@ final class Vault {
             VaultKeys.shared.set(main: mainKey, adult: adult)
             if adult == nil { VaultKeys.shared.clearAdult() }
             sticky.formUnion(adultKeys)
+            Self.writer.retire()
             ContainerHost.shared.replace(with: container, inMemory: true)
             active = true
             adultLoaded = adult != nil
@@ -209,6 +212,7 @@ final class Vault {
     func deactivate() {
         guard enabled, active else { return }
         flushNow()
+        Self.writer.retire()
         active = false
         adultLoaded = false
         VaultKeys.shared.clearAdult()
@@ -254,31 +258,70 @@ final class Vault {
         pending = Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
             guard !Task.isCancelled else { return }
-            self?.flushNow()
+            await self?.flushInBackground()
         }
     }
 
-    /// Writes the sealed snapshots now.
-    func flushNow() {
-        guard enabled, active, !working, let mainKey = VaultKeys.shared.key(adult: false) else { return }
-        pending?.cancel()
+    /// What a save needs, gathered on the main actor so the work itself can happen anywhere.
+    private struct SaveJob: Sendable {
+        let container: ModelContainer
+        let mainKey: SymmetricKey
+        /// Nil when the 18+ part isn't open: everything in memory is everyday content then.
+        let adultKey: SymmetricKey?
+        let sticky: Set<String>
+        let adultSources: Set<String>
+        let turn: Int
+    }
+
+    private func saveJob() -> SaveJob? {
+        guard enabled, active, !working, let mainKey = VaultKeys.shared.key(adult: false) else { return nil }
         let container = ContainerHost.shared.container
-        try? container.mainContext.save()
-        let full = BackupManager.libraryBackup(ModelContext(container))
-        do {
-            if adultLoaded, let adultKey = VaultKeys.shared.key(adult: true) {
-                let parts = Self.split(full, sticky: sticky) { ContentAccess.shared.isAdult(sourceId: $0, manga: $1) }
-                sticky.formUnion(parts.adult.entries.map(\.key))
-                sticky.formUnion(parts.adult.progress.map(\.mangaKey))
-                // Write the 18+ part first: if the second write failed, nothing would be lost from either file.
-                try Self.writeSnapshot(parts.adult, to: Self.adultFile, adult: true, key: adultKey)
-                try Self.writeSnapshot(parts.sfw, to: Self.sfwFile, adult: false, key: mainKey)
-            } else {
-                // Without the 18+ key everything in memory is everyday content, and the 18+ file stays as it is.
-                try Self.writeSnapshot(full, to: Self.sfwFile, adult: false, key: mainKey)
+        if container.mainContext.hasChanges { try? container.mainContext.save() }
+        let manager = SourceManager.shared
+        let adultSources = Set((manager.installed.map(\.info) + manager.sources.map(\.info)).filter(\.isNSFW).map(\.id))
+        return SaveJob(container: container, mainKey: mainKey, adultKey: adultLoaded ? VaultKeys.shared.key(adult: true) : nil,
+                       sticky: sticky, adultSources: adultSources, turn: Self.writer.turn)
+    }
+
+    /// Reads the open library and writes the sealed snapshots. Returns the titles found to be 18+.
+    private nonisolated static func run(_ job: SaveJob) throws -> Set<String> {
+        try writer.write(turn: job.turn) { () -> Set<String> in
+            let full = BackupManager.libraryBackup(ModelContext(job.container))
+            guard let adultKey = job.adultKey else {
+                // Without the 18+ key the 18+ file stays as it is.
+                try writeSnapshot(full, to: sfwFile, adult: false, key: job.mainKey)
+                return []
             }
+            let parts = split(full, sticky: job.sticky) { sourceId, manga in
+                if job.adultSources.contains(sourceId) { return true }
+                return manga.map { $0.isNSFW || AdultTags.contains(in: $0.tags) } ?? false
+            }
+            // Write the 18+ part first: if the second write failed, nothing would be lost from either file.
+            try writeSnapshot(parts.adult, to: adultFile, adult: true, key: adultKey)
+            try writeSnapshot(parts.sfw, to: sfwFile, adult: false, key: job.mainKey)
+            return Set(parts.adult.entries.map(\.key)).union(parts.adult.progress.map(\.mangaKey))
+        } ?? []
+    }
+
+    /// Writes the sealed snapshots now, before going on.
+    func flushNow() {
+        pending?.cancel()
+        guard let job = saveJob() else { return }
+        do {
+            sticky.formUnion(try Self.run(job))
         } catch {
             notice = "The library couldn't be saved: \(error.localizedDescription)"
+        }
+    }
+
+    /// The same save without holding up the interface, used while reading.
+    private func flushInBackground() async {
+        guard let job = saveJob() else { return }
+        let result = await Task.detached(priority: .utility) { Result { try Self.run(job) } }.value
+        guard active, job.turn == Self.writer.turn else { return }
+        switch result {
+        case .success(let adult): sticky.formUnion(adult)
+        case .failure(let error): notice = "The library couldn't be saved: \(error.localizedDescription)"
         }
     }
 
@@ -304,9 +347,13 @@ final class Vault {
         let context = ModelContext(container)
         BackupManager.merge(snapshot, into: context)
         try? context.save()
+        let turn = Self.writer.turn
         return BackgroundSession(container: container, commit: {
-            let backup = BackupManager.libraryBackup(ModelContext(container))
-            try? Self.writeSnapshot(backup, to: Self.sfwFile, adult: false, key: key)
+            // Skipped when the app was unlocked during the refresh: the file may hold newer reading progress by now.
+            try? Self.writer.write(turn: turn) {
+                let backup = BackupManager.libraryBackup(ModelContext(container))
+                try Self.writeSnapshot(backup, to: Self.sfwFile, adult: false, key: key)
+            }
         })
     }
 
@@ -441,8 +488,9 @@ final class Vault {
         }
         working = true
         defer { working = false }
-        flushNow()
         let host = ContainerHost.shared
+        // What hasn't been saved yet belongs in the new database too.
+        try? host.container.mainContext.save()
         let full = BackupManager.libraryBackup(ModelContext(host.container))
         let disk: ModelContainer
         do {
@@ -462,6 +510,7 @@ final class Vault {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         pending?.cancel()
+        Self.writer.retire()
         UserDefaults.standard.set(false, forKey: Self.enabledKey)
         enabled = false
         active = false
@@ -496,10 +545,38 @@ final class Vault {
     /// Cached covers and search results can name 18+ titles in the clear, so they are emptied whenever the library locks.
     func wipeCaches() {
         URLCache.shared.removeAllCachedResponses()
+        HTTP.session.configuration.urlCache?.removeAllCachedResponses()
+        MangaCoder.clear()
         try? FileManager.default.removeItem(at: LocalSource.coverCache)
         Task {
             await SearchCache.shared.clear()
             await ImageLoader.shared.clearMemory()
+        }
+    }
+}
+
+/// Keeps saves of the library files in order.
+///
+/// Every time the library is opened, locked or replaced its "turn" ends, and a save that belongs to an earlier
+/// turn no longer writes: its data could be older than what is in the files.
+final class VaultWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let writing = NSLock()
+    private var current = 0
+
+    var turn: Int { lock.withLock { current } }
+
+    /// Ends the current turn, after any save in progress.
+    func retire() {
+        writing.withLock { lock.withLock { current += 1 } }
+    }
+
+    /// Runs `body` unless its turn is over. Returns nil when it was skipped.
+    @discardableResult
+    func write<T>(turn: Int, _ body: () throws -> T) rethrows -> T? {
+        try writing.withLock {
+            guard turn == self.turn else { return nil }
+            return try body()
         }
     }
 }

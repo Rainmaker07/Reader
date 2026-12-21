@@ -47,6 +47,7 @@ final class ZipArchive: @unchecked Sendable {
             let extraLen = u16(offset + 30)
             let commentLen = u16(offset + 32)
             let local = u32(offset + 42)
+            guard offset + 46 + nameLen <= count else { break }
             let nameData = data.subdata(in: data.startIndex + offset + 46 ..< data.startIndex + offset + 46 + nameLen)
             let name = String(data: nameData, encoding: .utf8) ?? String(decoding: nameData, as: UTF8.self)
             result.append(Entry(path: name, method: method, compressedSize: csize, uncompressedSize: usize, localHeaderOffset: local))
@@ -66,8 +67,10 @@ final class ZipArchive: @unchecked Sendable {
 
     func extract(_ entry: Entry) throws -> Data {
         let o = entry.localHeaderOffset
-        guard u32(o) == 0x0403_4b50 else { throw SourceError("Bad zip entry header") }
+        // Sizes come from the file itself, so a damaged archive must not send us past its end.
+        guard o + 30 <= data.count, u32(o) == 0x0403_4b50 else { throw SourceError("Bad zip entry header") }
         let start = o + 30 + u16(o + 26) + u16(o + 28)
+        guard start + entry.compressedSize <= data.count else { throw SourceError("The archive is damaged or incomplete") }
         let raw = data.subdata(in: data.startIndex + start ..< data.startIndex + start + entry.compressedSize)
         switch entry.method {
         case 0: return raw
@@ -77,6 +80,7 @@ final class ZipArchive: @unchecked Sendable {
     }
 
     static func inflate(_ input: Data, expectedSize: Int) throws -> Data {
+        guard !input.isEmpty, expectedSize <= 512 << 20 else { throw SourceError("Could not decompress page") }
         let capacity = max(expectedSize, 64)
         var output = Data(count: capacity)
         let written = output.withUnsafeMutableBytes { dst in

@@ -69,6 +69,17 @@
     }
     return out;
   };
+  // The native versions are far quicker: without a JIT, going through a page byte by byte in JavaScript is slow.
+  if (typeof __native.atob === 'function') {
+    const slowBtoa = g.btoa, slowAtob = g.atob;
+    g.btoa = (input) => { const v = __native.btoa(String(input)); return v == null ? slowBtoa(input) : v; };
+    g.atob = (input) => { const v = __native.atob(String(input).replace(/[^A-Za-z0-9+/]/g, '')); return v == null ? slowAtob(input) : v; };
+  }
+  const decodeUTF8 = (bytes) => {
+    if (typeof __native.utf8 === 'function' && bytes.buffer instanceof ArrayBuffer) return __native.utf8(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const bin = bytesToBinary(bytes);
+    try { return decodeURIComponent(escape(bin)); } catch (e) { return bin; }
+  };
   const bytesToBinary = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return s; };
   const binaryToBytes = (s) => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255; return b; };
   if (typeof g.TextEncoder === 'undefined') {
@@ -79,10 +90,9 @@
       constructor(label) { this.label = (label || 'utf-8').toLowerCase(); }
       decode(buf) {
         if (!buf) return '';
-        const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf.buffer ? buf.buffer : buf);
-        const bin = bytesToBinary(bytes);
-        if (this.label === 'utf-8' || this.label === 'utf8') { try { return decodeURIComponent(escape(bin)); } catch (e) { return bin; } }
-        return bin;
+        const bytes = buf instanceof Uint8Array ? buf
+          : ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf);
+        return this.label === 'utf-8' || this.label === 'utf8' ? decodeUTF8(bytes) : bytesToBinary(bytes);
       }
     };
   }
@@ -152,10 +162,17 @@
   // ---------- bridge plumbing ----------
   let reqSeq = 1;
   const pending = new Map();
-  g.__pb_settle = (id, ok, payload) => {
+  // An answer's body arrives as an ArrayBuffer; its text is only made if something reads it.
+  const withBody = (raw, buffer) => {
+    let text;
+    raw.buffer = buffer;
+    Object.defineProperty(raw, 'text', { enumerable: true, get: () => (text === undefined ? (text = decodeUTF8(new Uint8Array(buffer))) : text) });
+    return raw;
+  };
+  g.__pb_settle = (id, ok, payload, buffer) => {
     const p = pending.get(id); pending.delete(id);
     if (!p) return;
-    if (ok) p.resolve(JSON.parse(payload)); else p.reject(new Error(payload));
+    if (ok) p.resolve(buffer ? withBody(JSON.parse(payload), buffer) : JSON.parse(payload)); else p.reject(new Error(payload));
   };
   const nativeFetch = (req) => new Promise((resolve, reject) => {
     const id = reqSeq++; pending.set(id, { resolve, reject });
@@ -256,6 +273,7 @@
   };
 
   const b64ToBytes = (b64) => binaryToBytes(g.atob(b64 || ''));
+  const bodyBytes = (raw) => (raw.buffer ? new Uint8Array(raw.buffer) : b64ToBytes(raw.base64));
   const makeRawData = (bytes) => {
     const raw = bytes;
     raw.toString = function () { return new g.TextDecoder('utf-8').decode(bytes); };
@@ -314,7 +332,7 @@
         let req = request;
         if (mgr.interceptor && mgr.interceptor.interceptRequest) req = await mgr.interceptor.interceptRequest(req);
         const raw = await fetchWithFallbacks(toNativeRequest(req));
-        const bytes = b64ToBytes(raw.base64);
+        const bytes = bodyBytes(raw);
         let response = { data: raw.text, rawData: makeRawData(bytes), status: raw.status, headers: raw.headers, request: req, url: raw.url };
         if (mgr.interceptor && mgr.interceptor.interceptResponse) response = await mgr.interceptor.interceptResponse(response);
         return response;
@@ -391,7 +409,7 @@
       let req = request;
       for (const it of interceptors.values()) { const f = resolveSelector(it.req); if (f) req = await f(req); }
       const raw = await fetchWithFallbacks(toNativeRequest(req));
-      let buffer = b64ToBytes(raw.base64).buffer;
+      let buffer = bodyBytes(raw).buffer;
       const response = { url: raw.url, headers: raw.headers, status: raw.status, mimeType: raw.mimeType, cookies: [] };
       for (const it of interceptors.values()) { const f = resolveSelector(it.res); if (f) buffer = await f(req, response, buffer); }
       return [response, buffer];
@@ -450,6 +468,20 @@
     if (api.generation === 10) await api.source.initialise();
   };
 
+  // Opening a title asks for its details and its chapters at the same time, and 1.0 sources need the details for
+  // both. Whoever comes second waits for the first one's answer instead of loading the page again.
+  const detailsRunning = new Map();
+  const loadDetails = (mangaId) => {
+    const running = detailsRunning.get(mangaId);
+    if (running) return running;
+    const p = Promise.resolve().then(() => api.source.getMangaDetails(mangaId))
+      .then((m) => { api.mangaCache.set(mangaId, m); return m; });
+    detailsRunning.set(mangaId, p);
+    const done = () => { detailsRunning.delete(mangaId); };
+    p.then(done, done);
+    return p;
+  };
+
   const mapTile = (t) => ({
     id: String(t.mangaId !== undefined ? t.mangaId : t.id),
     title: textOf(t.title), image: t.imageUrl || t.image || '', subtitle: textOf(t.subtitle || t.subtitleText),
@@ -494,8 +526,7 @@
 
   api.details = async function (mangaId) {
     const s = api.source;
-    const m = await s.getMangaDetails(mangaId);
-    api.mangaCache.set(mangaId, m);
+    const m = await loadDetails(mangaId);
     if (api.generation === 10) {
       const i = m.mangaInfo || {};
       return {
@@ -519,8 +550,7 @@
     const s = api.source;
     let list;
     if (api.generation === 10) {
-      let sm = api.mangaCache.get(mangaId);
-      if (!sm) { sm = await s.getMangaDetails(mangaId); api.mangaCache.set(mangaId, sm); }
+      const sm = detailsRunning.has(mangaId) || !api.mangaCache.has(mangaId) ? await loadDetails(mangaId) : api.mangaCache.get(mangaId);
       list = await s.getChapters(sm);
       list.forEach((c) => api.chapterCache.set(mangaId + '|' + c.chapterId, c));
       return list.map((c) => ({

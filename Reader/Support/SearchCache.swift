@@ -78,6 +78,8 @@ enum ThumbnailCache {
 
     private static func key(_ url: URL, _ size: CGFloat) -> NSString { "\(Int(size))|\(url.absoluteString)" as NSString }
 
+    static func clear() { cache.removeAllObjects() }
+
     static func peek(_ url: URL?, size: CGFloat) -> UIImage? {
         url.flatMap { cache.object(forKey: key($0, size)) }
     }

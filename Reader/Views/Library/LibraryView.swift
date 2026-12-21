@@ -108,7 +108,7 @@ struct LibraryView: View {
         }
         .navigationTitle(activeCategory?.name ?? "Library")
         .searchable(text: $query, prompt: "Filter by title or tag")
-        .refreshable { await refreshAll() }
+        .refreshable { await Task { await refreshAll() }.value }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -151,6 +151,8 @@ struct LibraryView: View {
         }
         .mangaNavigation()
         .task {
+            // Encrypted and still locked: this is only a stand-in for the real library.
+            guard !Vault.shared.enabled || Vault.shared.active else { return }
             await refreshLocal()
             let last = UserDefaults.standard.double(forKey: LibraryUpdater.lastRefreshKey)
             if autoRefresh, Date.now.timeIntervalSince1970 - last > 6 * 3600 { await updateLibrary() }
@@ -160,13 +162,17 @@ struct LibraryView: View {
     // MARK: Pieces
 
     private var shelfPicker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let entries = entries
+        let counts = entries.reduce(into: [String: Int]()) { counts, entry in
+            for id in entry.categoryIds { counts[id, default: 0] += 1 }
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 TagChip(title: "All", symbol: "books.vertical", color: .accentColor, count: entries.count,
                         selected: activeCategory == nil) { selectedCategory = "" }
                 ForEach(categories) { category in
                     TagChip(title: category.name, symbol: "square.grid.2x2", color: TagColor.color(category.colorName),
-                            count: entries.filter { $0.categoryIds.contains(category.id) }.count,
+                            count: counts[category.id] ?? 0,
                             selected: category.id == selectedCategory) { selectedCategory = category.id }
                 }
             }
@@ -215,12 +221,15 @@ struct LibraryView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            do {
-                let count = try LocalSource.importFiles(urls)
-                Task { await refreshLocal(addNew: true) }
-                message = "Imported \(count) item\(count == 1 ? "" : "s")."
-            } catch {
-                message = error.localizedDescription
+            Task {
+                // Copying large files takes a while, so not on the main thread.
+                do {
+                    let count = try await Task.detached { try LocalSource.importFiles(urls) }.value
+                    await refreshLocal(addNew: true)
+                    message = "Imported \(count) item\(count == 1 ? "" : "s")."
+                } catch {
+                    message = error.localizedDescription
+                }
             }
         case .failure(let error):
             message = error.localizedDescription
@@ -246,13 +255,17 @@ struct LibraryView: View {
         } else {
             status = "Up to date"
         }
-        try? await Task.sleep(for: .seconds(4))
-        status = nil
+        let shown = status
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if status == shown { status = nil }
+        }
     }
 
     /// Keeps local series in the library in sync with the Documents folder.
     private func refreshLocal(addNew: Bool = false) async {
-        guard let series = try? sources.local.allSeries() else { return }
+        let local = sources.local
+        guard let series = try? await Task.detached(operation: { try local.allSeries() }).value else { return }
         let known = Set(allEntries.map(\.key))
         for manga in series where !known.contains(manga.key) {
             if addNew || UserDefaults.standard.object(forKey: "library.autoAddLocal") as? Bool ?? true {

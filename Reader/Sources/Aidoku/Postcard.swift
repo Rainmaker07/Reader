@@ -121,8 +121,7 @@ struct PostcardReader {
     }
 
     mutating func string() throws -> String {
-        let len = Int(try varint())
-        guard len >= 0, pos + len <= data.count else { throw DecodeError() }
+        guard let len = Int(exactly: try varint()), len <= data.count - pos else { throw DecodeError() }
         defer { pos += len }
         return String(decoding: data[pos..<pos + len], as: UTF8.self)
     }
@@ -132,8 +131,7 @@ struct PostcardReader {
     }
 
     mutating func seq<T>(_ read: (inout PostcardReader) throws -> T) throws -> [T] {
-        let count = Int(try varint())
-        guard count >= 0, count <= data.count else { throw DecodeError() }
+        guard let count = Int(exactly: try varint()), count <= data.count else { throw DecodeError() }
         var items: [T] = []
         items.reserveCapacity(count)
         for _ in 0..<count { items.append(try read(&self)) }
@@ -143,8 +141,7 @@ struct PostcardReader {
     mutating func stringArray() throws -> [String] { try seq { try $0.string() } }
 
     mutating func stringMap() throws -> [String: String] {
-        let count = Int(try varint())
-        guard count >= 0, count <= data.count else { throw DecodeError() }
+        guard let count = Int(exactly: try varint()), count <= data.count else { throw DecodeError() }
         var map: [String: String] = [:]
         for _ in 0..<count {
             let k = try string()

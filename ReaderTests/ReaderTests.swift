@@ -244,3 +244,76 @@ final class VaultCryptoTests: XCTestCase {
         XCTAssertThrowsError(try Vault.readSnapshot(url, key: VaultCrypto.newKey()))
     }
 }
+
+final class RobustnessTests: XCTestCase {
+    func testChapterNumbersOutOfRangeDontTrap() {
+        XCTAssertEqual(12.0.cleanNumber, "12")
+        XCTAssertEqual(12.5.cleanNumber, "12.5")
+        XCTAssertFalse(1e300.cleanNumber.isEmpty)
+        XCTAssertFalse(Double.nan.cleanNumber.isEmpty)
+        XCTAssertFalse(Double.infinity.cleanNumber.isEmpty)
+    }
+
+    func testClampedConversions() {
+        XCTAssertEqual(Double.nan.clampedInt64, 0)
+        XCTAssertEqual(1e300.clampedInt64, .max)
+        XCTAssertEqual((-Double.infinity).clampedInt64, .min)
+        XCTAssertEqual(1e12.clampedInt32, .max)
+        XCTAssertEqual((-3.7).clampedInt32, -3)
+    }
+
+    func testPostcardRejectsImpossibleLengths() {
+        // A length of 2^64 - 1, as a corrupt answer could claim.
+        let huge = Data([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01])
+        var text = PostcardReader(huge)
+        XCTAssertThrowsError(try text.string())
+        var list = PostcardReader(huge)
+        XCTAssertThrowsError(try list.stringArray())
+    }
+
+    func testDamagedWasmThrows() {
+        let header: [UInt8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+        XCTAssertThrowsError(try WasmBinary(header + [0x01, 0xff, 0xff, 0xff, 0xff, 0x0f]))
+    }
+
+    func testLogExcerpt() {
+        XCTAssertEqual(RequestLog.excerpt(Data("hello".utf8)), "hello")
+        XCTAssertEqual(RequestLog.excerpt(Data([0x89, 0x50, 0x00, 0x01])), "(4 bytes of binary data)")
+        XCTAssertLessThanOrEqual(RequestLog.excerpt(Data(repeating: 0x61, count: 1_000_000)).count, 3000)
+    }
+
+    func testMangaCoderReturnsTheStoredTitle() throws {
+        let manga = Manga(sourceId: "s", id: "1", title: "One")
+        let data = try JSONEncoder().encode(manga)
+        XCTAssertEqual(MangaCoder.decode(data), manga)
+        XCTAssertEqual(MangaCoder.decode(data), manga)
+        XCTAssertNil(MangaCoder.decode(Data("nope".utf8)))
+    }
+
+    func testSavesFromAnEarlierTurnAreSkipped() {
+        let writer = VaultWriter()
+        let old = writer.turn
+        XCTAssertEqual(writer.write(turn: old) { 1 }, 1)
+        writer.retire()
+        XCTAssertNil(writer.write(turn: old) { 1 })
+        XCTAssertEqual(writer.write(turn: writer.turn) { 2 }, 2)
+    }
+
+    func testDamagedArchiveThrows() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "bad-\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // An end record that points at a directory which isn't there.
+        let bytes: [UInt8] = [0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 5, 0, 5, 0, 0xff, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0]
+        try Data(bytes).write(to: url)
+        XCTAssertTrue((try? ZipArchive(url: url))?.entries.isEmpty ?? true)
+    }
+
+    func testLongStripsAreDecodedByWidth() {
+        XCTAssertEqual(ImageLoader.decodeLimit(width: 1000, height: 1500, limit: ImageLoader.pageDimension), ImageLoader.pageDimension)
+        let strip = ImageLoader.decodeLimit(width: 800, height: 12_000, limit: ImageLoader.pageDimension)
+        XCTAssertGreaterThan(strip, ImageLoader.pageDimension)
+        XCTAssertLessThanOrEqual(strip, 16_000)
+        // Thumbnails stay small whatever the shape.
+        XCTAssertEqual(ImageLoader.decodeLimit(width: 800, height: 12_000, limit: 600), 600)
+    }
+}

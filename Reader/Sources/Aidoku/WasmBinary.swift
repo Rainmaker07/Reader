@@ -20,7 +20,7 @@ struct WasmBinary {
         var exportList: [(String, Int)] = []
         while r.pos < bytes.count {
             let id = try r.byte()
-            let size = Int(try r.uleb())
+            guard let size = Int(exactly: try r.uleb()), size <= bytes.count - r.pos else { throw SourceError("Bad section size") }
             let end = r.pos + size
             switch id {
             case 1:
@@ -35,8 +35,8 @@ struct WasmBinary {
                     let module = try r.name(), name = try r.name()
                     switch try r.byte() {
                     case 0:
-                        let idx = Int(try r.uleb())
-                        guard idx < types.count else { throw SourceError("Bad import type index") }
+                        let idx = Int(truncatingIfNeeded: try r.uleb())
+                        guard types.indices.contains(idx) else { throw SourceError("Bad import type index") }
                         functionImports.append(Import(module: module, name: name, type: types[idx]))
                     case 1: _ = try r.byte(); try r.limits()
                     case 2: try r.limits()
@@ -45,12 +45,12 @@ struct WasmBinary {
                     }
                 }
             case 3:
-                for _ in 0..<(try r.uleb()) { definedFuncTypes.append(Int(try r.uleb())) }
+                for _ in 0..<(try r.uleb()) { definedFuncTypes.append(Int(truncatingIfNeeded: try r.uleb())) }
             case 7:
                 for _ in 0..<(try r.uleb()) {
                     let name = try r.name()
                     let kind = try r.byte()
-                    let idx = Int(try r.uleb())
+                    let idx = Int(truncatingIfNeeded: try r.uleb())
                     if kind == 0 { exportList.append((name, idx)) }
                 }
             default:
@@ -59,11 +59,12 @@ struct WasmBinary {
             r.pos = end
         }
         for (name, index) in exportList {
+            if index < 0 { continue }
             if index < functionImports.count {
                 exports[name] = functionImports[index].type
             } else {
                 let local = index - functionImports.count
-                if local < definedFuncTypes.count, definedFuncTypes[local] < types.count {
+                if local < definedFuncTypes.count, types.indices.contains(definedFuncTypes[local]) {
                     exports[name] = types[definedFuncTypes[local]]
                 }
             }
@@ -92,8 +93,7 @@ struct WasmBinary {
         }
 
         mutating func name() throws -> String {
-            let len = Int(try uleb())
-            guard pos + len <= bytes.count else { throw SourceError("Bad name") }
+            guard let len = Int(exactly: try uleb()), len <= bytes.count - pos else { throw SourceError("Bad name") }
             defer { pos += len }
             return String(decoding: bytes[pos..<pos + len], as: UTF8.self)
         }

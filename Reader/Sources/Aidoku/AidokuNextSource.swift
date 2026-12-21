@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Adapts an Aidoku source built with the 2025 `aidoku-rs` API to `MangaSource`.
@@ -55,7 +56,9 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
                 var r = PostcardReader(raw)
                 return try r.seq { try AidokuNext.Listing.decode(&$0) }
             }
-            list = dynamic ?? []
+            // Not remembered when it failed (offline, for example), so the next visit asks again.
+            guard let dynamic else { return [] }
+            list = dynamic
         }
         let mapped = list.map { SourceListing(id: $0.id, name: $0.name, isList: $0.kind == 1) }
         lock.withLock { cachedListings = mapped }
@@ -83,7 +86,8 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
                 var r = PostcardReader(raw)
                 return try r.seq { try AidokuNext.decodeFilter(&$0) }
             }
-            all += dynamic ?? []
+            guard let dynamic else { return all }
+            all += dynamic
         }
         lock.withLock { cachedFilters = all }
         return all
@@ -196,7 +200,7 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
         let encodedManga = encode(manga)
         let encodedChapter = AidokuNext.Chapter(
             key: chapter.id, title: chapter.title, chapterNumber: chapter.number.map(Float.init),
-            volumeNumber: chapter.volume.map(Float.init), dateUploaded: chapter.date.map { Int64($0.timeIntervalSince1970) },
+            volumeNumber: chapter.volume.map(Float.init), dateUploaded: chapter.date.map { $0.timeIntervalSince1970.clampedInt64 },
             scanlators: chapter.scanlator.map { [$0] }, url: chapter.url?.absoluteString, language: chapter.language,
             thumbnail: nil, locked: chapter.payload == "locked")
         let sourceId = info.id
@@ -244,22 +248,36 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
     /// Fetches a page through the source: `get_image_request` builds the request and
     /// `process_page_image` can rewrite the image (e.g. to unscramble tiles).
     func loadImage(url: URL, context: [String: String]?) async throws -> Data? {
-        let exports = runtime.exports
-        return try await runtime.run { rt -> Data? in
-            var requestRid = try Self.imageRequest(rt, url: url, context: context)
-            if requestRid == nil {
-                let r = AidokuNextRuntime.Request()
-                r.url = url.absoluteString
-                requestRid = rt.store(.request(r))
+        // The source's code runs one call at a time, so only building the request and processing the picture happen
+        // there. The download itself runs outside it; otherwise pages would load strictly one after another.
+        let (requestRid, request, interval) = try await runtime.run { rt -> (Int32, AidokuNextRuntime.Request, TimeInterval?) in
+            if let rid = try Self.imageRequest(rt, url: url, context: context), let request = rt.request(rid) {
+                return (rid, request, rt.rateInterval)
             }
-            guard let requestRid, let request = rt.request(requestRid) else { return nil }
-            defer { rt.destroy(requestRid) }
-            if request.response == nil { AidokuNextRuntime.perform([request], minInterval: rt.rateInterval, sourceId: rt.sourceId) }
-            guard let response = request.response else { throw SourceError("Image request failed") }
-            guard exports.contains("process_page_image"), let image = AidokuNextRuntime.cgImage(response.data) else {
-                return response.data
-            }
+            let request = AidokuNextRuntime.Request()
+            request.url = url.absoluteString
+            return (rt.store(.request(request)), request, rt.rateInterval)
+        }
+        let result: Result<Data, Error>
+        do {
+            result = .success(try await finishImage(request, context: context, interval: interval))
+        } catch {
+            result = .failure(error)
+        }
+        _ = try? await runtime.run { $0.destroy(requestRid) }
+        return try result.get()
+    }
 
+    private func finishImage(_ request: AidokuNextRuntime.Request, context: [String: String]?, interval: TimeInterval?) async throws -> Data {
+        if request.response == nil {
+            await AidokuNextRuntime.fetch(request, minInterval: interval, sourceId: info.id, image: interval == nil)
+        }
+        guard let response = request.response else { throw SourceError("Image request failed") }
+        guard runtime.exports.contains("process_page_image"), let image = AidokuNextRuntime.cgImage(response.data) else {
+            guard (200..<400).contains(response.status) else { throw SourceError("Image HTTP \(response.status)") }
+            return response.data
+        }
+        let processed = try await runtime.run { rt -> CGImage? in
             let imageRid = rt.store(.image(image))
             let responseRid = rt.store { w in
                 w.u32(UInt32(max(0, response.status)))
@@ -277,8 +295,9 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
             let result = try rt.callForResult("process_page_image", [responseRid, contextRid])
             let outputRid = try rt.decodeInt32(result)
             defer { if outputRid != imageRid { rt.destroy(outputRid) } }
-            return rt.image(outputRid).flatMap(AidokuNextRuntime.png) ?? response.data
+            return rt.image(outputRid)
         }
+        return processed.flatMap(AidokuNextRuntime.png) ?? response.data
     }
 
     private static func imageRequest(_ rt: AidokuNextRuntime, url: URL, context: [String: String]?) throws -> Int32? {

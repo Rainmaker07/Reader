@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.5.0]
+
+A review of the whole app for bugs and slow spots.
+
+### Faster and smoother
+- Extensions start side by side at launch and appear as they are ready, instead of all at once after the last one.
+- Pages of newer Aidoku sources download several at a time. They used to load strictly one after another.
+- Paperback extensions receive pages as raw bytes and decode text natively, instead of converting everything to base64 and back in JavaScript. Their saved values are kept in memory.
+- Lists no longer decode every title again on each redraw, and turning a page no longer rebuilds the library screen behind the reader.
+- With library encryption on, saving while you read happens in the background.
+- A title shows its saved chapter list immediately while a fresh one loads, and isn't loaded again every time you come back to it.
+- Library updates check five titles at a time without waiting for the slowest of each group.
+- Long webtoon strips are decoded by their width, so they stay sharp, and pages keep their height while scrolling back.
+- Dragging the page slider jumps when you let go, instead of loading every page in between.
+- Launch no longer opens a web view to read the browser name each time.
+
+### Fixed
+- Reader: switching chapters quickly could show pages of the wrong chapter or save the reading position for the wrong one; a webtoon with a short last page was never marked as read; "Delete After Reading" could remove a chapter that was still open.
+- A failed extension update deleted the version that worked. Updates are now prepared separately and swapped in only when they start.
+- Refreshing repositories while one is unreachable emptied its extension list.
+- Uninstalling an extension now removes its settings, as the message says.
+- Importing a file that is already in the library folder deleted it. If the folder can't be read, local titles are no longer removed from the library.
+- Turning library encryption off could lose the last unsaved change, and a background refresh could overwrite newer reading progress. Locking now also empties the stored web images, and choosing "Both required" removes the Face ID copy of the 18+ key.
+- Downloads: running out of background time emptied the queue; it now continues when you return. Pages are tried three times.
+- Library updates: chapters read during an update came back as unread, a refresh without a connection counted as done, and an empty answer from a source reset the counts.
+- "Continue" goes to the next unread chapter instead of simply the next one. Removing history updates the unread counts.
+- Leaving a screen before it had loaded showed "offline", "cancelled" or a broken cover when you came back.
+- Browse: loading more results mixed in text or filters changed since the search; a later page that failed threw away the earlier ones; "No Results" flashed before the first load.
+- Search says when nothing was found.
+- Number filters turned "1" into "1.0" while typing; switching a simple filter off excluded instead of clearing it.
+- Covers missing right after launch for sources that need special headers.
+- Damaged archives, broken extension packages and impossible numbers from a source give an error instead of closing the app.
+- Several requests that hit the same site check share one check, and no check opens during a background refresh.
+
 ## [0.4.6]
 
 ### Fixed

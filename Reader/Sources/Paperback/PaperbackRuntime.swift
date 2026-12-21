@@ -14,7 +14,7 @@ final class PaperbackRuntime: @unchecked Sendable {
 
     init(sourceId: String, bundle: String) throws {
         self.sourceId = sourceId
-        self.stateKey = "paperback.state.\(sourceId)"
+        self.stateKey = Self.stateKey(sourceId)
         queue = DispatchQueue(label: "paperback.\(sourceId)", qos: .userInitiated)
         var setupError: Error?
         queue.sync {
@@ -51,9 +51,9 @@ final class PaperbackRuntime: @unchecked Sendable {
         }
         let setState: @convention(block) (String, String) -> Void = { [weak self] key, value in
             guard let self else { return }
-            var s = self.state
-            s[key] = value.isEmpty ? nil : value
-            self.state = s
+            let new = value.isEmpty ? nil : value
+            guard self.state[key] != new else { return }
+            self.state[key] = new
         }
         let resetState: @convention(block) () -> Void = { [weak self] in self?.state = [:] }
         let userAgent: @convention(block) () -> String = { HTTP.userAgent }
@@ -66,6 +66,17 @@ final class PaperbackRuntime: @unchecked Sendable {
             if ok { continuation.resume(returning: payload) } else { continuation.resume(throwing: SourceError(payload)) }
         }
 
+        let utf8: @convention(block) (JSValue, Int, Int) -> String = { Self.text(in: $0, offset: $1, length: $2) }
+        // Binary strings hold one byte per character, which is what Latin-1 is.
+        let atob: @convention(block) (String) -> String? = { text in
+            let padded = text + String(repeating: "=", count: (4 - text.utf8.count % 4) % 4)
+            return Data(base64Encoded: padded).flatMap { String(data: $0, encoding: .isoLatin1) }
+        }
+        let btoa: @convention(block) (String) -> String? = { $0.data(using: .isoLatin1)?.base64EncodedString() }
+
+        native.setObject(utf8, forKeyedSubscript: "utf8" as NSString)
+        native.setObject(atob, forKeyedSubscript: "atob" as NSString)
+        native.setObject(btoa, forKeyedSubscript: "btoa" as NSString)
         native.setObject(log, forKeyedSubscript: "log" as NSString)
         native.setObject(timer, forKeyedSubscript: "timer" as NSString)
         native.setObject(fetch, forKeyedSubscript: "fetch" as NSString)
@@ -92,9 +103,35 @@ final class PaperbackRuntime: @unchecked Sendable {
         if let lastException { throw SourceError("Extension failed to load: \(lastException)") }
     }
 
-    private var state: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: stateKey) as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: stateKey) }
+    /// The extension's saved values. Kept in memory because extensions read them several times per request;
+    /// only touched on `queue`.
+    private lazy var state: [String: String] = UserDefaults.standard.dictionary(forKey: stateKey) as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(state, forKey: stateKey) }
+    }
+
+    /// Where an extension's saved values live, so they can be removed with it.
+    static func stateKey(_ sourceId: String) -> String { "paperback.state.\(sourceId)" }
+
+    // MARK: Bytes between Swift and JavaScript
+
+    /// Hands bytes to JavaScript as an ArrayBuffer. JavaScriptCore frees the copy when it is done with it.
+    private static func arrayBuffer(_ data: Data, in context: JSContext) -> JSValue? {
+        let count = data.count
+        let bytes = UnsafeMutableRawPointer.allocate(byteCount: max(count, 1), alignment: 16)
+        data.copyBytes(to: UnsafeMutableRawBufferPointer(start: bytes, count: count))
+        guard let object = JSObjectMakeArrayBufferWithBytesNoCopy(
+            context.jsGlobalContextRef, bytes, count, { pointer, _ in pointer?.deallocate() }, nil, nil) else { return nil }
+        return JSValue(jsValueRef: object, in: context)
+    }
+
+    /// Reads UTF-8 text straight out of an ArrayBuffer.
+    private static func text(in buffer: JSValue, offset: Int, length: Int) -> String {
+        guard length > 0, offset >= 0, let context = buffer.context?.jsGlobalContextRef,
+              let object = JSValueToObject(context, buffer.jsValueRef, nil) else { return "" }
+        let size = JSObjectGetArrayBufferByteLength(context, object, nil)
+        guard offset + length <= size, let base = JSObjectGetArrayBufferBytesPtr(context, object, nil) else { return "" }
+        let text = String(decoding: UnsafeRawBufferPointer(start: base + offset, count: length), as: UTF8.self)
+        return text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
     }
 
     // MARK: Calling into JS
@@ -134,7 +171,7 @@ final class PaperbackRuntime: @unchecked Sendable {
         Task.detached { [weak self] in
             guard let self else { return }
             let payload: String
-            var ok = true
+            var bytes: Data?
             do {
                 let req = try JSONDecoder().decode(FetchRequest.self, from: Data(json.utf8))
                 guard let url = URL(string: req.url) ?? URL(string: req.url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
@@ -148,24 +185,31 @@ final class PaperbackRuntime: @unchecked Sendable {
                 if let b64 = req.bodyBase64 { request.httpBody = Data(base64Encoded: b64) }
                 let response = try await HTTP.send(request)
                 RequestLog.shared.add(self.sourceId, method: req.method, url: req.url, status: response.status,
-                                      body: req.body, response: response.text)
+                                      body: req.body, response: RequestLog.excerpt(response.data))
                 let object: [String: Any] = [
                     "status": response.status,
                     "headers": response.headers,
                     "url": response.url?.absoluteString ?? req.url,
-                    "text": response.text,
-                    "base64": response.data.base64EncodedString(),
                     "mimeType": response.headers.first { $0.key.lowercased() == "content-type" }?.value ?? "",
                 ]
                 payload = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+                bytes = response.data
             } catch {
-                ok = false
                 payload = error.localizedDescription
                 RequestLog.shared.add(self.sourceId, method: "?", url: json.prefix(200).description, status: nil, body: nil,
                                       response: nil, error: error.localizedDescription)
             }
+            let body = bytes
             self.queue.async {
-                _ = self.context.objectForKeyedSubscript("__pb_settle")?.call(withArguments: [requestId, ok, payload])
+                var arguments: [Any] = [requestId, body != nil, payload]
+                if let body {
+                    guard let buffer = Self.arrayBuffer(body, in: self.context) else {
+                        _ = self.context.objectForKeyedSubscript("__pb_settle")?.call(withArguments: [requestId, false, "Out of memory"])
+                        return
+                    }
+                    arguments.append(buffer)
+                }
+                _ = self.context.objectForKeyedSubscript("__pb_settle")?.call(withArguments: arguments)
             }
         }
     }

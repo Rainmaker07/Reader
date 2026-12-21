@@ -33,7 +33,8 @@ final class LocalSource: MangaSource, @unchecked Sendable {
     }
 
     func allSeries() throws -> [Manga] {
-        let contents = (try? fm.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        // Throws when the folder can't be read, so that isn't mistaken for every file having been removed.
+        let contents = try fm.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
         var result: [Manga] = []
         for url in contents.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
             if url.lastPathComponent == "Inbox" { continue }
@@ -145,16 +146,21 @@ final class LocalSource: MangaSource, @unchecked Sendable {
         return target
     }
 
+    private static func pattern(_ text: String) -> NSRegularExpression? { try? NSRegularExpression(pattern: text, options: .caseInsensitive) }
+    private static let volumePattern = pattern(#"(?:\bv|vol\.?|volume)\s*(\d+(?:\.\d+)?)"#)
+    private static let chapterPattern = pattern(#"(?:\bc|ch\.?|chapter|#)\s*(\d+(?:\.\d+)?)"#)
+    private static let trailingPattern = pattern(#"(\d+(?:\.\d+)?)\D*$"#)
+
     static func parseNumbers(_ name: String) -> (volume: Double?, chapter: Double?) {
-        func match(_ pattern: String) -> Double? {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+        func match(_ regex: NSRegularExpression?) -> Double? {
+            guard let regex,
                   let m = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
                   let r = Range(m.range(at: 1), in: name) else { return nil }
             return Double(name[r])
         }
-        let volume = match(#"(?:\bv|vol\.?|volume)\s*(\d+(?:\.\d+)?)"#)
-        let chapter = match(#"(?:\bc|ch\.?|chapter|#)\s*(\d+(?:\.\d+)?)"#)
-        if volume == nil && chapter == nil, let trailing = match(#"(\d+(?:\.\d+)?)\D*$"#) {
+        let volume = match(volumePattern)
+        let chapter = match(chapterPattern)
+        if volume == nil && chapter == nil, let trailing = match(trailingPattern) {
             return (nil, trailing)
         }
         return (volume, chapter)
@@ -173,10 +179,19 @@ final class LocalSource: MangaSource, @unchecked Sendable {
             let folder = root.appending(path: seriesName, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let destination = folder.appending(path: url.lastPathComponent)
-            if FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) {
-                try FileManager.default.removeItem(at: destination)
+            // Picking a file that is already in the library must not delete it before copying it.
+            if url.resolvingSymlinksInPath().path != destination.resolvingSymlinksInPath().path {
+                // Copied next to its place first, so a copy that fails leaves the old file alone.
+                let copy = folder.appending(path: ".importing-\(UUID().uuidString)")
+                do {
+                    try FileManager.default.copyItem(at: url, to: copy)
+                    try? FileManager.default.removeItem(at: destination)
+                    try FileManager.default.moveItem(at: copy, to: destination)
+                } catch {
+                    try? FileManager.default.removeItem(at: copy)
+                    throw error
+                }
             }
-            try FileManager.default.copyItem(at: url, to: destination)
             // Invalidate cached cover for the series.
             try? FileManager.default.removeItem(at: coverCache.appending(path: "\(seriesName).jpg"))
             imported += 1

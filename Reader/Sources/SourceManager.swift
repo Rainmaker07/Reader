@@ -66,7 +66,25 @@ final class SourceManager {
             installed = state.installed
         }
         sources = [local]
-        Task { await loadInstalled() }
+        loading = Task {
+            await loadInstalled()
+            isReady = true
+        }
+    }
+
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    /// Whether every installed extension has started (or failed to).
+    @ObservationIgnored private(set) var isReady = false
+
+    /// Waits until the installed extensions have started (they do so in the background at launch).
+    func ready() async { await loading?.value }
+
+    /// A source by id, waiting for it if the app has only just been opened.
+    func loadedSource(id: String) async -> (any MangaSource)? {
+        if let source = source(id: id) { return source }
+        guard installed.contains(where: { $0.info.id == id }) else { return nil }
+        await ready()
+        return source(id: id)
     }
 
     private func save() {
@@ -85,22 +103,45 @@ final class SourceManager {
 
     // MARK: Loading installed extensions
 
-    func loadInstalled() async {
-        var loaded: [any MangaSource] = [local]
-        var errors: [String: String] = [:]
-        for ext in installed {
-            do {
-                loaded.append(try await instantiate(ext))
-            } catch {
-                errors[ext.id] = error.localizedDescription
+    /// Starts the installed extensions side by side; each appears as soon as it is ready.
+    private func loadInstalled() async {
+        let list = installed
+        let root = extensionsRoot
+        await withTaskGroup(of: (InstalledExtension, Result<any MangaSource, Error>).self) { group in
+            for ext in list {
+                group.addTask {
+                    do {
+                        return (ext, .success(try await Self.instantiate(ext, in: root.appending(path: ext.directory, directoryHint: .isDirectory))))
+                    } catch {
+                        return (ext, .failure(error))
+                    }
+                }
+            }
+            for await (ext, result) in group {
+                // It may have been removed or updated in the meantime.
+                guard installed.contains(ext), !isRunning(ext) else { continue }
+                switch result {
+                case .success(let source): add(source)
+                case .failure(let error): loadErrors[ext.id] = error.localizedDescription
+                }
             }
         }
-        sources = loaded
-        loadErrors = errors
     }
 
-    private func instantiate(_ ext: InstalledExtension) async throws -> any MangaSource {
-        let dir = extensionsRoot.appending(path: ext.directory, directoryHint: .isDirectory)
+    private func isRunning(_ ext: InstalledExtension) -> Bool {
+        sources.contains { $0.info.id == ext.info.id && $0.info.kind == ext.info.kind }
+    }
+
+    /// Adds a running source (replacing an older version of it), keeping the order extensions were installed in.
+    private func add(_ source: any MangaSource) {
+        func key(_ info: SourceInfo) -> String { "\(info.kind.rawValue):\(info.id)" }
+        let order = Dictionary(installed.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var list = sources.filter { key($0.info) != key(source.info) }
+        list.append(source)
+        sources = list.sorted { (order[key($0.info)] ?? -1) < (order[key($1.info)] ?? -1) }
+    }
+
+    private nonisolated static func instantiate(_ ext: InstalledExtension, in dir: URL) async throws -> any MangaSource {
         var info = ext.info
         switch info.kind {
         case .paperback:
@@ -172,18 +213,29 @@ final class SourceManager {
     func refreshRepositories() async {
         isRefreshing = true
         defer { isRefreshing = false }
-        var all: [AvailableExtension] = []
-        for repo in repositories {
-            switch repo.kind {
-            case .paperback: if case let (_, items)? = try? await fetchPaperback(repo.url) { all += items }
-            case .aidoku: if case let (_, items)? = try? await fetchAidoku(repo.url) { all += items }
-            case .builtin: break
+        var fetched: [URL: [AvailableExtension]] = [:]
+        await withTaskGroup(of: (URL, [AvailableExtension]?).self) { group in
+            for repo in repositories {
+                group.addTask {
+                    switch repo.kind {
+                    case .paperback:
+                        let result = try? await self.fetchPaperback(repo.url)
+                        return (repo.url, result?.1)
+                    case .aidoku:
+                        let result = try? await self.fetchAidoku(repo.url)
+                        return (repo.url, result?.1)
+                    case .builtin:
+                        return (repo.url, nil)
+                    }
+                }
             }
+            for await (url, items) in group { fetched[url] = items }
         }
-        available = all
+        // A repository that couldn't be reached keeps the extensions it listed before.
+        available = repositories.flatMap { repo in fetched[repo.url] ?? available.filter { $0.repository == repo.url } }
     }
 
-    private func fetchPaperback(_ base: URL) async throws -> (String, [AvailableExtension]) {
+    private nonisolated func fetchPaperback(_ base: URL) async throws -> (String, [AvailableExtension]) {
         struct Versioning: Decodable {
             struct Source: Decodable {
                 let id: String
@@ -213,7 +265,7 @@ final class SourceManager {
         return (name, items)
     }
 
-    private func fetchAidoku(_ base: URL) async throws -> (String, [AvailableExtension]) {
+    private nonisolated func fetchAidoku(_ base: URL) async throws -> (String, [AvailableExtension]) {
         let data = try await HTTP.send(URLRequest(url: base.appending(path: "index.min.json")))
         guard (200..<300).contains(data.status) else { throw SourceError("HTTP \(data.status)") }
         let json = try JSONSerialization.jsonObject(with: data.data)
@@ -256,10 +308,14 @@ final class SourceManager {
     }
 
     func install(_ ext: AvailableExtension) async throws {
-        let directory = "\(ext.kind.rawValue)/\(ext.sourceId.replacingOccurrences(of: "/", with: "_"))"
-        let dir = extensionsRoot.appending(path: directory, directoryHint: .isDirectory)
-        try? fm.removeItem(at: dir)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard ext.kind != .builtin else { return }
+        let folder = ext.sourceId.replacingOccurrences(of: "/", with: "_")
+        guard !folder.isEmpty, folder != ".", folder != ".." else { throw SourceError("This extension has no usable id") }
+        let directory = "\(ext.kind.rawValue)/\(folder)"
+        // Everything is prepared to one side, so a failed update leaves the working version alone.
+        let staging = URL.temporaryDirectory.appending(path: "install-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
 
         let payload: Data
         if ext.downloadURL.isFileURL {
@@ -292,44 +348,52 @@ final class SourceManager {
             payload = found
         }
 
-        switch ext.kind {
-        case .paperback:
-            try payload.write(to: dir.appending(path: "index.js"))
-        case .aidoku:
-            let packageURL = dir.appending(path: "package.aix")
-            try payload.write(to: packageURL)
-            let archive = try ZipArchive(url: packageURL)
-            guard archive.entries.contains(where: { $0.path.hasSuffix("main.wasm") }) else {
-                throw SourceError("Package has no main.wasm")
-            }
-            // Payload/main.wasm, source.json, settings.json, filters.json, Icon.png …
-            for entry in archive.entries where !entry.path.hasSuffix("/") && !entry.path.contains("__MACOSX") {
-                let name = (entry.path as NSString).lastPathComponent
-                guard !name.isEmpty, !name.hasPrefix(".") else { continue }
-                try archive.extract(entry).write(to: dir.appending(path: name))
-            }
-            try? fm.removeItem(at: packageURL)
-        case .builtin:
-            return
-        }
+        let kind = ext.kind
+        try await Task.detached { try Self.unpack(payload, kind: kind, to: staging) }.value
 
         let info = SourceInfo(id: ext.sourceId, name: ext.name, version: ext.version, language: ext.language,
                               iconURL: ext.iconURL, kind: ext.kind, isNSFW: ext.isNSFW, summary: ext.summary,
                               website: ext.website)
         let record = InstalledExtension(info: info, repository: ext.repository, directory: directory)
-        installed.removeAll { $0.id == record.id }
-        installed.append(record)
-        save()
+        // Starting it first proves that it works.
+        let source = try await Self.instantiate(record, in: staging)
 
-        do {
-            let source = try await instantiate(record)
-            sources.removeAll { $0.info.id == info.id && $0.info.kind == info.kind }
-            sources.append(source)
-            loadErrors[record.id] = nil
-        } catch {
-            loadErrors[record.id] = error.localizedDescription
-            throw error
+        let dir = extensionsRoot.appending(path: directory, directoryHint: .isDirectory)
+        if fm.fileExists(atPath: dir.path(percentEncoded: false)) {
+            _ = try fm.replaceItemAt(dir, withItemAt: staging)
+        } else {
+            try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: staging, to: dir)
         }
+        if let index = installed.firstIndex(where: { $0.id == record.id }) {
+            installed[index] = record
+        } else {
+            installed.append(record)
+        }
+        save()
+        loadErrors[record.id] = nil
+        add(source)
+        if Vault.isEnabled { Vault.shared.refreshAdultSources() }
+    }
+
+    private nonisolated static func unpack(_ payload: Data, kind: SourceKind, to dir: URL) throws {
+        guard kind == .aidoku else {
+            try payload.write(to: dir.appending(path: "index.js"))
+            return
+        }
+        let packageURL = dir.appending(path: "package.aix")
+        try payload.write(to: packageURL)
+        let archive = try ZipArchive(url: packageURL)
+        guard archive.entries.contains(where: { $0.path.hasSuffix("main.wasm") }) else {
+            throw SourceError("Package has no main.wasm")
+        }
+        // Payload/main.wasm, source.json, settings.json, filters.json, Icon.png …
+        for entry in archive.entries where !entry.path.hasSuffix("/") && !entry.path.contains("__MACOSX") {
+            let name = (entry.path as NSString).lastPathComponent
+            guard !name.isEmpty, !name.hasPrefix(".") else { continue }
+            try archive.extract(entry).write(to: dir.appending(path: name))
+        }
+        try? FileManager.default.removeItem(at: packageURL)
     }
 
     func uninstall(_ ext: InstalledExtension) {
@@ -338,6 +402,28 @@ final class SourceManager {
         sources.removeAll { $0.info.id == ext.info.id && $0.info.kind == ext.info.kind }
         loadErrors[ext.id] = nil
         save()
+        removeSettings(of: ext.info)
+        if Vault.isEnabled { Vault.shared.refreshAdultSources() }
+    }
+
+    /// Forgets what an extension saved: its settings, logins and other values.
+    private func removeSettings(of info: SourceInfo) {
+        let defaults = UserDefaults.standard
+        guard info.kind == .aidoku else {
+            defaults.removeObject(forKey: PaperbackRuntime.stateKey(info.id))
+            return
+        }
+        let mine = Self.settingsPrefixes(info.id)
+        // "en.site" must not take the settings of "en.site.other" with it.
+        let others = installed.filter { $0.info.kind == .aidoku && $0.info.id.hasPrefix(info.id + ".") }
+            .flatMap { Self.settingsPrefixes($0.info.id) }
+        for key in defaults.dictionaryRepresentation().keys where mine.contains(where: { key.hasPrefix($0) }) {
+            if !others.contains(where: { key.hasPrefix($0) }) { defaults.removeObject(forKey: key) }
+        }
+    }
+
+    private static func settingsPrefixes(_ id: String) -> [String] {
+        [AidokuSettings.legacyKey(id, ""), AidokuSettings.nextKey(id, "")]
     }
 
     /// Install a `.aix` (Aidoku) or `.js` (Paperback) file picked from Files.

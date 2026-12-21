@@ -11,17 +11,27 @@ import WebKit
 final class WebFetch {
     static let shared = WebFetch()
 
-    private var hosts: Set<String> = []
+    /// Hosts whose requests go through a web view. Checked for every request, so it can be read from any thread
+    /// without waiting for the main one.
+    private final class Hosts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names: Set<String> = []
+        func contains(_ host: String) -> Bool { lock.withLock { names.contains(host) } }
+        func insert(_ host: String) -> Bool { lock.withLock { names.insert(host).inserted } }
+        func remove(_ host: String) { lock.withLock { _ = names.remove(host) } }
+    }
+
+    nonisolated private static let hosts = Hosts()
     private var views: [String: HeadlessWebView] = [:]
     private var preparing: [String: Task<HeadlessWebView?, Never>] = [:]
 
-    func handles(_ host: String) -> Bool { hosts.contains(host) }
+    nonisolated static func handles(_ host: String) -> Bool { hosts.contains(host) }
 
     /// Starts sending this host's requests through the web view. Returns false if it already was.
-    func adopt(_ host: String) -> Bool { hosts.insert(host).inserted }
+    func adopt(_ host: String) -> Bool { Self.hosts.insert(host) }
 
     func stop(_ host: String) {
-        hosts.remove(host)
+        Self.hosts.remove(host)
         views[host] = nil
     }
 

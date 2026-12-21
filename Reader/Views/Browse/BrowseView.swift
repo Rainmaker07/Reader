@@ -86,6 +86,13 @@ struct SourceView: View {
 
     private enum Mode: Hashable { case home, browse }
 
+    private struct Request {
+        var query: String
+        var filters: FilterSelection
+        /// Set when a list is shown instead of a search.
+        var listing: SourceListing?
+    }
+
     @State private var mode: Mode = .browse
     @State private var query = ""
     @State private var items: [Manga] = []
@@ -100,7 +107,9 @@ struct SourceView: View {
     @State private var filters: [SourceFilter] = []
     @State private var selection = FilterSelection()
     @State private var showFilters = false
-    @State private var generation = 0
+    @State private var started = false
+    /// What the grid shows. Later pages ask for the same thing, whatever has been typed or picked since.
+    @State private var request: Request?
     private let access = ContentAccess.shared
 
     /// Results without adult titles when the app was opened with the restricted passcode.
@@ -163,14 +172,22 @@ struct SourceView: View {
         }
         .onSubmit(of: .search) { reload() }
         .onChange(of: query) { _, newValue in
-            if newValue.isEmpty { reload() }
+            // Back to the list, unless nothing was searched for.
+            if newValue.isEmpty, request?.query.isEmpty == false { mode == .home ? reset() : reload() }
         }
         .task {
-            guard generation == 0 else { return }
-            generation = 1
-            listings = await source.listings()
-            filters = await source.filters()
+            guard !started else { return }
+            started = true
             if source.supportsHome { mode = .home }
+            async let loadedListings = source.listings()
+            async let loadedFilters = source.filters()
+            listings = await loadedListings
+            filters = await loadedFilters
+            // Left before the lists came: ask again next time.
+            guard !Task.isCancelled else {
+                started = false
+                return
+            }
             if listing == nil { listing = listings.first }
             if mode == .browse && items.isEmpty { reload() }
         }
@@ -188,20 +205,21 @@ struct SourceView: View {
                 }
                 .padding(.horizontal)
             }
+            let list = shown
             LazyVGrid(columns: columns, spacing: 18) {
-                ForEach(Array(shown.enumerated()), id: \.offset) { index, manga in
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, manga in
                     NavigationLink(value: manga) {
                         CoverCard(title: manga.title, coverURL: manga.coverURL, sourceId: source.info.id)
                     }
                     .buttonStyle(.plain)
                     .onAppear {
-                        if index >= shown.count - 6 { loadMore() }
+                        if index >= list.count - 6 { loadMore() }
                     }
                 }
             }
             .padding(.horizontal)
 
-            if loading && items.isEmpty {
+            if items.isEmpty && (loading || request == nil) {
                 ProgressView().padding(32)
             } else if let error {
                 ContentUnavailableView {
@@ -209,9 +227,12 @@ struct SourceView: View {
                 } description: {
                     Text(error)
                 } actions: {
-                    Button("Try Again") { reload() }.buttonStyle(.glass)
+                    // A later page that failed is asked for again without losing the ones before it.
+                    Button("Try Again") { items.isEmpty ? reload() : loadMore(force: true) }.buttonStyle(.glass)
                 }
-            } else if items.isEmpty {
+            } else if loading {
+                ProgressView().padding(20)
+            } else if list.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
         }
@@ -239,54 +260,71 @@ struct SourceView: View {
         }
     }
 
-    private func reload() {
+    private func reset() {
         searchTask?.cancel()
+        request = nil
         items = []
         page = 1
         next = nil
         hasMore = true
         error = nil
+        loading = false
+    }
+
+    private func reload() {
+        reset()
+        let useListing = query.isEmpty && selection.isEmpty && listings.count > 1
+        request = Request(query: query, filters: selection, listing: useListing ? listing : nil)
         loadMore(force: true)
     }
 
+    private static func unique(_ new: [Manga], after known: [Manga] = []) -> [Manga] {
+        var seen = Set(known.map(\.id))
+        return new.filter { seen.insert($0.id).inserted }
+    }
+
     private func loadMore(force: Bool = false) {
-        guard force || (!loading && hasMore) else { return }
+        guard let request, force || (!loading && hasMore && error == nil) else { return }
         loading = true
-        let q = query, p = page, n = next, sel = selection, list = listing
-        let useListing = q.isEmpty && sel.isEmpty && list != nil && listings.count > 1
-        let cacheKey = SearchCache.key(source: source.info.id, query: q, listing: useListing ? list?.id : nil, filters: sel, page: p)
+        error = nil
+        let p = page, n = next
+        let cacheKey = SearchCache.key(source: source.info.id, query: request.query, listing: request.listing?.id,
+                                       filters: request.filters, page: p)
+        // A reload cancels this task and starts its own, so once cancelled it must not touch the screen's state.
         searchTask = Task {
             // The first page shows instantly from the last visit, then is replaced by a fresh copy.
             var shownFromCache = false
             if p == 1, let cached = await SearchCache.shared.get(cacheKey), !Task.isCancelled {
-                items = cached.items
+                items = Self.unique(cached.items)
                 shownFromCache = true
             }
             do {
                 let result: SearchResults
-                if useListing, let list {
+                if let list = request.listing {
                     result = try await source.listing(list, page: p)
                 } else {
-                    result = try await source.search(query: q, page: p, next: n, filters: sel)
+                    result = try await source.search(query: request.query, page: p, next: n, filters: request.filters)
                 }
                 guard !Task.isCancelled else { return }
                 if p == 1 {
-                    var seen = Set<String>()
-                    items = result.items.filter { seen.insert($0.id).inserted }
+                    let fresh = Self.unique(result.items)
+                    if fresh != items { items = fresh }
                     Task { await SearchCache.shared.set(cacheKey, items: result.items, hasMore: result.hasMore, next: result.next) }
                 } else {
-                    let known = Set(items.map(\.id))
-                    items += result.items.filter { !known.contains($0.id) }
+                    items += Self.unique(result.items, after: items)
                 }
                 hasMore = result.hasMore && !result.items.isEmpty
                 next = result.next
                 page = p + 1
+                loading = false
+                // With titles hidden there may be too few to scroll, and scrolling is what asks for more.
+                if access.restricted, hasMore, page <= 6, shown.count < 12 { loadMore() }
             } catch {
+                guard !Task.isCancelled else { return }
                 // Keep showing the saved results if the fresh load fails.
-                if !Task.isCancelled, !shownFromCache { self.error = error.localizedDescription }
-                if shownFromCache { hasMore = false }
+                if shownFromCache { hasMore = false } else { self.error = error.localizedDescription }
+                loading = false
             }
-            loading = false
         }
     }
 }

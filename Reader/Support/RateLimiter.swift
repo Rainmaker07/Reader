@@ -62,18 +62,20 @@ actor RateLimiter {
     /// Minimum spacing requested by sources, per host.
     private var sourceInterval: [String: TimeInterval] = [:]
 
-    /// Waits until a request to `host` may start. Pair every call with `release`.
-    func acquire(_ host: String, minInterval: TimeInterval? = nil, image: Bool = false) async {
+    /// Waits until a request to `host` may start. When it returns true a slot was taken: give it back with `release`.
+    func acquire(_ host: String, minInterval: TimeInterval? = nil, image: Bool = false) async -> Bool {
         let mode = Self.mode
         if !image, let minInterval, minInterval > 0 { sourceInterval[host] = min(minInterval, 60) }
-        guard mode != .off else { return }
+        guard mode != .off else { return false }
 
         let key = image ? host + "#img" : host
         let limit = image ? mode.maxConcurrentImages : mode.maxConcurrent
-        while active[key, default: 0] >= limit {
+        if active[key, default: 0] >= limit {
+            // `release` hands its slot straight to the first in line, so nobody can jump the queue.
             await withCheckedContinuation { waiting[key, default: []].append($0) }
+        } else {
+            active[key, default: 0] += 1
         }
-        active[key, default: 0] += 1
 
         let now = Date()
         var start = max(now, blockedUntil[host] ?? now)
@@ -84,15 +86,16 @@ actor RateLimiter {
         }
         let delay = start.timeIntervalSince(now)
         if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        return true
     }
 
     func release(_ host: String, image: Bool = false) {
         let key = image ? host + "#img" : host
-        if let count = active[key], count > 0 { active[key] = count - 1 }
-        if var queue = waiting[key], !queue.isEmpty {
-            let next = queue.removeFirst()
-            waiting[key] = queue
+        if let next = waiting[key]?.first {
+            waiting[key]?.removeFirst()
             next.resume()
+        } else if let count = active[key], count > 0 {
+            active[key] = count - 1
         }
     }
 
@@ -119,18 +122,24 @@ actor RateLimiter {
 /// Lets "Open Website" and "Clear Cookies" work for every source once it has made a request.
 enum SiteMemory {
     private static let key = "sources.learnedSites"
+    private static let lock = NSLock()
+    /// Read from disk once: this is asked for on every request a source makes.
+    nonisolated(unsafe) private static var sites: [String: String] =
+        UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
 
-    /// Called for each request a source makes. The first site it contacts is kept.
+    /// Called for each request a source makes (from any thread). The first site it contacts is kept.
     static func note(_ sourceId: String, url: URL) {
-        guard let scheme = url.scheme?.lowercased(), scheme.hasPrefix("http"), let host = url.host() else { return }
-        var sites = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
-        guard sites[sourceId] == nil else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard sites[sourceId] == nil, let scheme = url.scheme?.lowercased(), scheme.hasPrefix("http"), let host = url.host() else { return }
         sites[sourceId] = "\(scheme)://\(host)/"
         UserDefaults.standard.set(sites, forKey: key)
     }
 
     static func learned(_ sourceId: String) -> URL? {
-        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[sourceId].flatMap(URL.init(string:))
+        lock.lock()
+        defer { lock.unlock() }
+        return sites[sourceId].flatMap(URL.init(string:))
     }
 
     /// The site a source declares, or the one it was seen using.

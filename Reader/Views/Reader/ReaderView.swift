@@ -20,6 +20,12 @@ struct ReaderView: View {
     @State private var headers: [String: String] = [:]
     @State private var pendingStart: Int
     @State private var preload = NextChapterPreload()
+    /// The slider's page while it is being dragged; the reader jumps there when it is let go.
+    @State private var scrub: Double?
+    @State private var scrubbing = false
+    @State private var lastTouched = Date.distantPast
+    /// Finished chapters whose download goes once the reader has moved on.
+    @State private var finished: Set<String> = []
 
     init(session: ReaderSession) {
         self.session = session
@@ -28,7 +34,7 @@ struct ReaderView: View {
     }
 
     private var activeMode: ReadingMode { mode ?? session.manga.viewer ?? defaultMode }
-    private var chapterIndex: Int? { session.chapters.firstIndex(of: chapter) }
+    private var chapterIndex: Int? { session.chapters.firstIndex { $0.id == chapter.id } }
     /// Chapters are listed newest first, so the "next" chapter has a lower index.
     private var nextChapter: Chapter? { chapterIndex.flatMap { $0 > 0 ? session.chapters[$0 - 1] : nil } }
     private var previousChapter: Chapter? { chapterIndex.flatMap { $0 + 1 < session.chapters.count ? session.chapters[$0 + 1] : nil } }
@@ -53,14 +59,17 @@ struct ReaderView: View {
         .preferredColorScheme(.dark)
         .task(id: chapter.id) { await loadChapter() }
         .onChange(of: current) { _, newValue in
-            let index = newValue ?? 0
+            // While a new chapter's pages are being laid out there is no position yet, which isn't page 1.
+            guard let index = newValue, !pages.isEmpty else { return }
             saveProgress(index)
             prefetch(from: index + 1)
-            if !pages.isEmpty, index >= pages.count - 4 { preloadNextChapter() }
+            if index >= pages.count - 4 { preloadNextChapter() }
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = keepAwake }
+        .onChange(of: keepAwake) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            deleteFinished()
             Task { await ImageLoader.shared.cancelPrefetch() }
         }
     }
@@ -103,6 +112,7 @@ struct ReaderView: View {
         }
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $current)
+        .id(chapter.id)
         .scrollIndicators(.hidden)
         .environment(\.layoutDirection, activeMode == .rightToLeft ? .rightToLeft : .leftToRight)
     }
@@ -131,11 +141,14 @@ struct ReaderView: View {
                 }
                 chapterEndCard
                     .frame(width: size.width, height: size.height * 0.6)
+                    // A short last page never reaches the top of the screen, so seeing the end card is what counts.
+                    .onScrollVisibilityChange(threshold: 0.4) { if $0 { saveProgress(pages.count) } }
                     .id(pages.count)
             }
             .scrollTargetLayout()
         }
         .scrollPosition(id: $current, anchor: .top)
+        .id(chapter.id)
         .scrollIndicators(.hidden)
     }
 
@@ -220,14 +233,22 @@ struct ReaderView: View {
                     if pages.count > 1 {
                         Slider(
                             value: Binding(
-                                get: { Double(min(current ?? 0, pages.count - 1)) },
-                                set: { current = Int($0.rounded()) }),
-                            in: 0...Double(pages.count - 1), step: 1)
+                                get: { scrub ?? Double(min(current ?? 0, pages.count - 1)) },
+                                set: { if scrubbing { scrub = $0 } else { current = Int($0.rounded()) } }),
+                            in: 0...Double(pages.count - 1), step: 1
+                        ) { editing in
+                            // Jumping only once the finger lifts keeps every page in between from being loaded.
+                            scrubbing = editing
+                            if !editing, let target = scrub {
+                                current = Int(target.rounded())
+                                scrub = nil
+                            }
+                        }
                         .environment(\.layoutDirection, activeMode == .rightToLeft ? .rightToLeft : .leftToRight)
                     } else {
                         Spacer()
                     }
-                    Text("\(min((current ?? 0) + 1, max(pages.count, 1))) / \(pages.count)")
+                    Text("\(min((scrub.map { Int($0.rounded()) } ?? current ?? 0) + 1, max(pages.count, 1))) / \(pages.count)")
                         .font(.caption.monospacedDigit().weight(.medium))
                         .fixedSize()
                 }
@@ -271,52 +292,77 @@ struct ReaderView: View {
     }
 
     private func open(_ target: Chapter) {
+        guard target.id != chapter.id else { return }
+        // Nothing of the old chapter may be left when the new one starts, or its page would be saved for the wrong one.
+        loading = true
+        error = nil
+        pages = []
+        current = nil
+        scrub = nil
         pendingStart = 0
         chapter = target
+        deleteFinished()
     }
 
     private func loadChapter() async {
+        let target = chapter
+        // A slow answer for a chapter that is no longer open is dropped.
+        func stale() -> Bool { Task.isCancelled || chapter.id != target.id }
+
         // A downloaded chapter opens instantly and needs neither the network nor the source.
-        if let local = DownloadManager.shared.localPages(mangaKey: session.manga.key, chapterId: chapter.id) {
-            error = nil
+        if let local = DownloadManager.shared.localPages(mangaKey: session.manga.key, chapterId: target.id) {
             headers = [:]
-            pages = local
-            let start = min(pendingStart, max(local.count - 1, 0))
-            current = start
-            loading = false
-            saveProgress(start)
-            return
-        }
-        guard let source else {
-            error = "Source not installed."
-            loading = false
+            show(local)
             return
         }
         loading = true
         error = nil
         pages = []
+        guard let source = await manager.loadedSource(id: session.manga.sourceId) else {
+            guard !stale() else { return }
+            error = "Source not installed."
+            loading = false
+            return
+        }
+        guard !stale() else { return }
         do {
             let loaded: [Page]
-            if let ready = preload.take(chapter.id) {
+            var loadedHeaders: [String: String] = [:]
+            if let ready = preload.take(target.id) {
                 // The page list was fetched while you were reading the previous chapter.
                 loaded = ready.pages
-                headers = ready.headers
+                loadedHeaders = ready.headers
             } else {
-                loaded = try await source.pages(for: session.manga, chapter: chapter)
+                loaded = try await source.pages(for: session.manga, chapter: target)
                 if let first = loaded.first, case .remote(let url, _) = first {
-                    headers = await source.imageHeaders(for: url)
+                    loadedHeaders = await source.imageHeaders(for: url)
                 }
             }
-            pages = loaded
-            let start = min(pendingStart, max(loaded.count - 1, 0))
-            current = start
-            loading = false
-            saveProgress(start)
-            prefetch(from: start + 1)
+            guard !stale() else { return }
+            headers = loadedHeaders
+            show(loaded)
         } catch {
+            guard !stale() else { return }
             self.error = error.localizedDescription
             loading = false
         }
+    }
+
+    private func show(_ loaded: [Page]) {
+        error = nil
+        pages = loaded
+        let start = min(pendingStart, max(loaded.count - 1, 0))
+        current = start
+        loading = false
+        saveProgress(start)
+        prefetch(from: start + 1)
+        if start >= loaded.count - 4 { preloadNextChapter() }
+    }
+
+    /// Removes the downloads of chapters that were finished and left ("Delete After Reading").
+    private func deleteFinished() {
+        for id in finished { DownloadManager.shared.delete(id) }
+        finished = []
     }
 
     private func prefetch(from index: Int) {
@@ -328,7 +374,8 @@ struct ReaderView: View {
 
     /// Near the end of a chapter, fetch the next chapter's page list and its first pages so it opens instantly.
     private func preloadNextChapter() {
-        guard let next = nextChapter, let source, !preload.isBusy(next.id) else { return }
+        guard let next = nextChapter, let source, !preload.isBusy(next.id),
+              !DownloadManager.shared.isDownloaded(session.manga, next) else { return }
         preload.start(next.id)
         let manga = session.manga
         Task {
@@ -353,28 +400,24 @@ struct ReaderView: View {
             context.insert(p)
             return p
         }()
-        record.page = min(index, pages.count - 1)
-        record.pageCount = pages.count
+        let page = min(index, pages.count - 1)
+        if record.page != page { record.page = page }
+        if record.pageCount != pages.count { record.pageCount = pages.count }
         record.updatedAt = .now
-        if index >= pages.count - 1 && !record.completed {
-            record.completed = true
-            let mangaKey = session.manga.key
-            let entries = FetchDescriptor<LibraryEntry>(predicate: #Predicate { $0.key == mangaKey })
-            if let entry = try? context.fetch(entries).first {
-                entry.unreadCount = max(0, entry.unreadCount - 1)
-            }
-            if UserDefaults.standard.bool(forKey: "downloads.deleteAfterRead") {
-                let id = "\(session.manga.key)|\(chapter.id)"
-                // Keep it until the reader moves on, so the open chapter isn't pulled from under it.
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(30))
-                    DownloadManager.shared.delete(id)
-                }
-            }
-        }
+
+        let justFinished = index >= pages.count - 1 && !record.completed
+        // Changing the library entry makes the library screen rebuild, so it isn't done on every page turn.
+        guard justFinished || Date.now.timeIntervalSince(lastTouched) > 60 else { return }
+        lastTouched = .now
         let mangaKey = session.manga.key
-        let entries = FetchDescriptor<LibraryEntry>(predicate: #Predicate { $0.key == mangaKey })
-        if let entry = try? context.fetch(entries).first { entry.lastReadAt = .now }
+        let entry = try? context.fetch(FetchDescriptor<LibraryEntry>(predicate: #Predicate { $0.key == mangaKey })).first
+        entry?.lastReadAt = .now
+        if justFinished {
+            record.completed = true
+            if let entry { entry.unreadCount = max(0, entry.unreadCount - 1) }
+            // Kept until the reader moves on, so the open chapter isn't pulled from under it.
+            if UserDefaults.standard.bool(forKey: "downloads.deleteAfterRead") { finished.insert(key) }
+        }
     }
 }
 
@@ -419,13 +462,13 @@ struct PageView: View {
                 .foregroundStyle(.white)
                 .padding()
                 .frame(maxWidth: .infinity, minHeight: 300)
+            } else if !fit, let ratio = ImageLoader.aspectRatio(of: page) {
+                // A page seen before keeps its height, so the strip doesn't jump when scrolling back.
+                Color.clear.aspectRatio(ratio, contentMode: .fit).overlay { spinner }
             } else {
-                VStack(spacing: 10) {
-                    ProgressView().tint(.white)
-                    Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.5))
-                }
-                .frame(maxWidth: .infinity, minHeight: fit ? nil : 500)
-                .frame(maxHeight: fit ? .infinity : nil)
+                spinner
+                    .frame(maxWidth: .infinity, minHeight: fit ? nil : 500)
+                    .frame(maxHeight: fit ? .infinity : nil)
             }
         }
         .task(id: page) { await load() }
@@ -434,12 +477,22 @@ struct PageView: View {
         .onDisappear { image = nil }
     }
 
+    private var spinner: some View {
+        VStack(spacing: 10) {
+            ProgressView().tint(.white)
+            Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.5))
+        }
+    }
+
     private func load() async {
         failed = nil
         if image != nil { return }
         do {
-            image = try await ImageLoader.shared.image(for: page, headers: headers)
+            let loaded = try await ImageLoader.shared.image(for: page, headers: headers)
+            // Scrolled away in the meantime: it stays in the cache, not in the view.
+            if !Task.isCancelled { image = loaded }
         } catch {
+            guard !Task.isCancelled else { return }
             failed = error.localizedDescription
         }
     }

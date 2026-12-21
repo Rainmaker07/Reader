@@ -30,7 +30,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
         case webview(HeadlessWebView)
     }
 
-    final class Request {
+    final class Request: @unchecked Sendable {
         var method = "GET"
         var url: String?
         var headers: [String: String] = [:]
@@ -110,9 +110,11 @@ final class AidokuNextRuntime: @unchecked Sendable {
             } catch { failure = error }
         }
         if let failure { throw failure }
+        _ = exports // settle the lazy value before other threads can see it
     }
 
-    var exports: Set<String> { Set(engine.binary.exports.keys) }
+    /// The functions the module offers. Read once: views and every image request ask for it.
+    private(set) lazy var exports: Set<String> = Set(engine.binary.exports.keys)
 
     func run<T>(_ body: @escaping (AidokuNextRuntime) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
@@ -240,17 +242,14 @@ final class AidokuNextRuntime: @unchecked Sendable {
         case ("std", "utc_offset"):
             return [.i64(Int64(TimeZone.current.secondsFromGMT()))]
         case ("std", "parse_date"):
-            let f = DateFormatter()
-            f.dateFormat = str(2, 3)
-            let locale = str(4, 5)
-            f.locale = Locale(identifier: locale.isEmpty ? "en_US_POSIX" : locale)
-            let zone = str(6, 7)
-            switch zone {
-            case "", "UTC": f.timeZone = TimeZone(identifier: "UTC")
-            case "current": f.timeZone = .current
-            default: f.timeZone = TimeZone(identifier: zone) ?? TimeZone(abbreviation: zone) ?? TimeZone(identifier: "UTC")
+            let zoneName = str(6, 7)
+            let zone: TimeZone
+            switch zoneName {
+            case "", "UTC": zone = .gmt
+            case "current": zone = .current
+            default: zone = TimeZone(identifier: zoneName) ?? TimeZone(abbreviation: zoneName) ?? .gmt
             }
-            guard let date = f.date(from: str(0, 1).trimmingCharacters(in: .whitespacesAndNewlines)) else { return [.f64(-5)] }
+            guard let date = SourceDates.parse(str(0, 1), format: str(2, 3), locale: str(4, 5), zone: zone) else { return [.f64(-5)] }
             return [.f64(date.timeIntervalSince1970)]
 
         // ---------- defaults ----------
@@ -525,7 +524,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
 
         // ---------- canvas ----------
         case ("canvas", "new_context"):
-            guard let canvas = Canvas(width: Int(a[0].double.rounded()), height: Int(a[1].double.rounded())) else { return ret(-1) }
+            guard let canvas = Canvas(width: Int(a[0].double.rounded().clampedInt32), height: Int(a[1].double.rounded().clampedInt32)) else { return ret(-1) }
             return put(.canvas(canvas))
         case ("canvas", "set_transform"):
             guard case .canvas(let c)? = value(a[0].i32) else { return ret(-1) }
@@ -576,39 +575,47 @@ final class AidokuNextRuntime: @unchecked Sendable {
 
     // MARK: Helpers
 
+    /// Sends requests side by side and waits for all of them. Blocks, as WebAssembly imports must.
     static func perform(_ requests: [Request], minInterval: TimeInterval? = nil, sourceId: String? = nil) {
         let group = DispatchGroup()
         for r in requests {
-            guard let urlString = r.url,
-                  let url = URL(string: urlString) ?? URL(string: urlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
-                r.failed = true
-                continue
-            }
-            if let sourceId { SiteMemory.note(sourceId, url: url) }
-            var req = URLRequest(url: url, timeoutInterval: r.timeout)
-            req.httpMethod = r.method
-            r.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-            req.httpBody = r.body
             group.enter()
             Task.detached {
-                do {
-                    r.response = try await HTTP.send(req, minInterval: minInterval)
-                    r.failed = false
-                    if let sourceId, let response = r.response {
-                        RequestLog.shared.add(sourceId, method: r.method, url: urlString, status: response.status,
-                                              body: r.body.map { String(decoding: $0, as: UTF8.self) }, response: response.text)
-                    }
-                } catch {
-                    r.failed = true
-                    if let sourceId {
-                        RequestLog.shared.add(sourceId, method: r.method, url: urlString, status: nil, body: nil,
-                                              response: nil, error: error.localizedDescription)
-                    }
-                }
+                await fetch(r, minInterval: minInterval, sourceId: sourceId)
                 group.leave()
             }
         }
         group.wait()
+    }
+
+    /// Sends one request and stores its answer in it. `image` uses the wider pool meant for pictures.
+    static func fetch(_ r: Request, minInterval: TimeInterval? = nil, sourceId: String? = nil, image: Bool = false) async {
+        guard let urlString = r.url,
+              let url = URL(string: urlString) ?? URL(string: urlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
+            r.failed = true
+            return
+        }
+        if let sourceId { SiteMemory.note(sourceId, url: url) }
+        var req = URLRequest(url: url, timeoutInterval: r.timeout)
+        req.httpMethod = r.method
+        r.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        req.httpBody = r.body
+        do {
+            let response = try await HTTP.send(req, minInterval: minInterval, image: image)
+            r.response = response
+            r.failed = false
+            if let sourceId {
+                RequestLog.shared.add(sourceId, method: r.method, url: urlString, status: response.status,
+                                      body: r.body.map { String(decoding: $0.prefix(2048), as: UTF8.self) },
+                                      response: RequestLog.excerpt(response.data))
+            }
+        } catch {
+            r.failed = true
+            if let sourceId {
+                RequestLog.shared.add(sourceId, method: r.method, url: urlString, status: nil, body: nil,
+                                      response: nil, error: error.localizedDescription)
+            }
+        }
     }
 
     static func decodeText(_ data: Data) -> String {

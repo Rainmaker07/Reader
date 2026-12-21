@@ -88,6 +88,8 @@ struct SecurityView: View {
                 }
             }
         }
+        // "Both required" must not leave a copy of the 18+ key that Face ID alone can open.
+        .onChange(of: mode) { Vault.shared.refreshBiometricItem() }
         .navigationTitle("App Lock")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $passcodeFlow) { flow in

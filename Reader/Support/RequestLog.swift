@@ -28,10 +28,19 @@ final class RequestLog: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [String: [Entry]] = [:]
 
+    /// The readable start of an answer, without turning a whole page (or a picture) into text.
+    static func excerpt(_ data: Data) -> String {
+        let head = data.prefix(3000)
+        if head.prefix(256).contains(0) { return "(\(data.count) bytes of binary data)" }
+        return String(decoding: head, as: UTF8.self)
+    }
+
     func add(_ sourceId: String, method: String, url: String, status: Int?, body: String?, response: String?, error: String? = nil) {
         func clip(_ text: String?, _ limit: Int) -> String? {
             guard let text, !text.isEmpty else { return nil }
-            return text.count > limit ? String(text.prefix(limit)) + "…" : text
+            // Only looks at the start: counting the characters of a whole page is slow.
+            guard let end = text.index(text.startIndex, offsetBy: limit, limitedBy: text.endIndex), end < text.endIndex else { return text }
+            return String(text[..<end]) + "…"
         }
         TelemetryWatch.noteRequest(sourceId: sourceId, method: method, url: url)
         let entry = Entry(method: method, url: url, status: status, requestBody: clip(body, 400),

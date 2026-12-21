@@ -29,7 +29,8 @@ enum MainBridge {
 final class HeadlessWebView: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     private var loading = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var nextWaiter = 0
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -70,10 +71,14 @@ final class HeadlessWebView: NSObject, WKNavigationDelegate {
     func waitForLoad() async {
         guard loading else { return }
         await withCheckedContinuation { continuation in
-            waiters.append(continuation)
+            nextWaiter += 1
+            let id = nextWaiter
+            waiters[id] = continuation
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(30))
-                self?.finishLoading()
+                // Only if this wait is still going: an old time limit must not cut a later page short.
+                guard let self, self.waiters[id] != nil else { return }
+                self.finishLoading()
             }
         }
     }
@@ -81,8 +86,8 @@ final class HeadlessWebView: NSObject, WKNavigationDelegate {
     private func finishLoading() {
         loading = false
         let pending = waiters
-        waiters = []
-        pending.forEach { $0.resume() }
+        waiters = [:]
+        pending.values.forEach { $0.resume() }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

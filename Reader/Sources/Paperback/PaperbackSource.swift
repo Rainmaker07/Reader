@@ -63,6 +63,8 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
             ["name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path]
         }
         _ = try? await runtime.invoke("saveCookies", [cookies])
+        // Image headers can carry the old cookies.
+        lock.withLock { headerCache = [:] }
         return true
     }
 

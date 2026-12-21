@@ -13,12 +13,15 @@ final class JSChallenge {
     static let shared = JSChallenge()
 
     private var lastTry: [String: Date] = [:]
+    private var running: [String: Task<Bool, Never>] = [:]
+    nonisolated private static let marker = Data("js-challenge".utf8)
 
     /// Whether a response is a page with such a script and the cookie is still missing.
     nonisolated static func needed(for response: HTTP.Response, url: URL) -> Bool {
         let type = response.headers.first { $0.key.lowercased() == "content-type" }?.value.lowercased() ?? ""
         guard type.contains("html") || type.isEmpty, response.data.count < 2_000_000 else { return false }
-        guard String(decoding: response.data.prefix(64 * 1024), as: UTF8.self).lowercased().contains("js-challenge") else { return false }
+        // Every page is checked, so search the bytes instead of building a string from them.
+        guard response.data.prefix(64 * 1024).range(of: marker) != nil else { return false }
         return !hasCookie(for: url)
     }
 
@@ -29,9 +32,18 @@ final class JSChallenge {
     /// Opens the page, waits for the script's cookie, and returns whether it appeared.
     func pass(url: URL) async -> Bool {
         guard let host = url.host()?.lowercased() else { return false }
+        // Requests made while the script is still running wait for the same result.
+        if let task = running[host] { return await task.value }
+        let task = Task { await attempt(url: url, host: host) }
+        running[host] = task
+        defer { running[host] = nil }
+        return await task.value
+    }
+
+    private func attempt(url: URL, host: String) async -> Bool {
         if let last = lastTry[host], Date().timeIntervalSince(last) < 45 { return Self.hasCookie(for: url) }
-        lastTry[host] = Date()
         guard UIApplication.shared.applicationState == .active else { return false }
+        lastTry[host] = Date()
         let view = HeadlessWebView()
         let store = WKWebsiteDataStore.default().httpCookieStore
         for cookie in HTTPCookieStorage.shared.cookies(for: url) ?? [] { await store.setCookie(cookie) }

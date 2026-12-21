@@ -88,7 +88,7 @@ struct PaperbackFormView: View {
             case "stepper":
                 let low = row.min ?? 0
                 let high = Swift.max(row.max ?? 1_000_000, low)
-                Stepper(value: binding(s, r, \.number, 0), in: low...high, step: row.step ?? 1) {
+                Stepper(value: binding(s, r, \.number, 0), in: low...high, step: row.step.flatMap { $0 > 0 ? $0 : nil } ?? 1) {
                     HStack {
                         label(row)
                         Spacer()

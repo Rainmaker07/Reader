@@ -10,6 +10,8 @@ struct GlobalSearchView: View {
     @State private var pending: Set<String> = []
     @State private var task: Task<Void, Never>?
     @State private var searching = false
+    /// The text the results belong to.
+    @State private var searched: String?
     @FocusState private var searchFocused: Bool
     @AppStorage("search.openKeyboard") private var openKeyboard = false
 
@@ -26,6 +28,9 @@ struct GlobalSearchView: View {
                     if !query.isEmpty, pending.contains(id) || !(results[id] ?? []).isEmpty || errors[id] != nil {
                         section(for: source)
                     }
+                }
+                if let searched, !query.isEmpty, pending.isEmpty, errors.isEmpty, results.values.allSatisfy(\.isEmpty) {
+                    ContentUnavailableView.search(text: searched).padding(.top, 60)
                 }
             }
             .padding(.vertical)
@@ -74,7 +79,14 @@ struct GlobalSearchView: View {
         }
     }
 
+    private static func unique(_ items: [Manga]) -> [Manga] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0.id).inserted }
+    }
+
     private func run() {
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        searched = query
         task?.cancel()
         results = [:]
         errors = [:]
@@ -85,7 +97,7 @@ struct GlobalSearchView: View {
             // Saved results from the last visit appear straight away while fresh ones load.
             for source in sources {
                 let key = SearchCache.key(source: source.info.id, query: q, listing: nil, filters: FilterSelection(), page: 1)
-                if let cached = await SearchCache.shared.get(key), !Task.isCancelled { results[source.info.id] = cached.items }
+                if let cached = await SearchCache.shared.get(key), !Task.isCancelled { results[source.info.id] = Self.unique(cached.items) }
             }
             await withTaskGroup(of: (String, Result<[Manga], Error>).self) { group in
                 for source in sources {
@@ -101,7 +113,7 @@ struct GlobalSearchView: View {
                 for await (id, result) in group {
                     guard !Task.isCancelled else { return }
                     switch result {
-                    case .success(let items): results[id] = items
+                    case .success(let items): results[id] = Self.unique(items)
                     case .failure(let error): if (results[id] ?? []).isEmpty { errors[id] = error.localizedDescription }
                     }
                     pending.remove(id)

@@ -279,7 +279,7 @@ struct SettingRow: View {
             let value = Binding<Double>(
                 get: { _ = model.revision; return item.key.flatMap { model.store.number($0) } ?? defaultValue ?? min },
                 set: { write(integral ? .int(Int($0.rounded())) : .double($0)) })
-            Stepper(value: value, in: min...max, step: step) {
+            Stepper(value: value, in: min...Swift.max(min, max), step: step > 0 ? step : 1) {
                 LabeledContent {
                     Text(value.wrappedValue.formatted())
                 } label: {

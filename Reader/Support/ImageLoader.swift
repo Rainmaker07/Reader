@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 import PDFKit
@@ -16,6 +17,7 @@ actor ImageLoader {
     private var archives: [URL: ZipArchive] = [:]
     private var inFlight: [String: Task<UIImage, Error>] = [:]
     private var inFlightData: [String: Task<Data, Error>] = [:]
+    private var archiveDownloads: [URL: Task<URL, Error>] = [:]
     private var prefetchTask: Task<Void, Never>?
     private var warmTask: Task<Void, Never>?
 
@@ -26,9 +28,26 @@ actor ImageLoader {
         return c
     }()
 
+    /// The size reader pages are decoded at.
+    static let pageDimension: CGFloat = 2400
+
+    /// Width ÷ height of pages seen so far. The reader keeps a page's space with it while its picture isn't in memory.
+    nonisolated(unsafe) private static let ratios: NSCache<NSString, NSNumber> = {
+        let c = NSCache<NSString, NSNumber>()
+        c.countLimit = 4000
+        return c
+    }()
+
+    nonisolated static func aspectRatio(of page: Page) -> CGFloat? {
+        ratios.object(forKey: cacheKey(page) as NSString).map { CGFloat($0.doubleValue) }
+    }
+
+    /// The same picture is shown small in lists and large elsewhere, so the size is part of the key.
+    private static func imageKey(_ page: Page, _ maxDimension: CGFloat) -> String { "\(Int(maxDimension))|\(cacheKey(page))" }
+
     /// A decoded page that is already in memory, if any.
     nonisolated func cachedImage(for page: Page) -> UIImage? {
-        cache.object(forKey: Self.cacheKey(page) as NSString)
+        cache.object(forKey: Self.imageKey(page, Self.pageDimension) as NSString)
     }
 
     private static func isRemote(_ page: Page) -> Bool {
@@ -84,8 +103,8 @@ actor ImageLoader {
         warmTask = nil
     }
 
-    func image(for page: Page, headers: [String: String] = [:], maxDimension: CGFloat = 2400) async throws -> UIImage {
-        let key = Self.cacheKey(page) as NSString
+    func image(for page: Page, headers: [String: String] = [:], maxDimension: CGFloat = ImageLoader.pageDimension) async throws -> UIImage {
+        let key = Self.imageKey(page, maxDimension) as NSString
         if let cached = cache.object(forKey: key) { return cached }
         if let running = inFlight[key as String] { return try await running.value }
 
@@ -97,8 +116,10 @@ actor ImageLoader {
             case .archiveEntry(let archiveURL, let path):
                 let archive = try self.archive(at: archiveURL)
                 guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
-                let data = try archive.extract(entry)
-                return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
+                // Unpacking happens off the actor, so one big page doesn't hold up every other image.
+                return try await Task.detached(priority: .userInitiated) {
+                    try Self.decode(try archive.extract(entry), maxDimension: maxDimension)
+                }.value
             default:
                 return try await Task.detached(priority: .userInitiated) { try Self.decodeLocal(page, maxDimension: maxDimension) }.value
             }
@@ -106,6 +127,9 @@ actor ImageLoader {
         inFlight[key as String] = task
         defer { inFlight[key as String] = nil }
         let image = try await task.value
+        if image.size.width > 0, image.size.height > 0 {
+            Self.ratios.setObject(NSNumber(value: Double(image.size.width / image.size.height)), forKey: Self.cacheKey(page) as NSString)
+        }
         cache.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4))
         return image
     }
@@ -133,7 +157,7 @@ actor ImageLoader {
             guard (200..<400).contains(response.status) else { throw SourceError("Image HTTP \(response.status)") }
             return response.data
         case .sourceImage(let url, let sourceId, let context):
-            let source = await MainActor.run { SourceManager.shared.source(id: sourceId) }
+            let source = await SourceManager.shared.loadedSource(id: sourceId)
             var data = try await source?.loadImage(url: url, context: context)
             if data == nil {
                 var request = URLRequest(url: url)
@@ -146,10 +170,7 @@ actor ImageLoader {
             guard let data else { throw SourceError("Image unavailable") }
             return data
         case .remoteArchiveEntry(let url, let path):
-            let local = URL.cachesDirectory.appending(path: "archive-\(abs(url.absoluteString.hashValue)).zip")
-            if !FileManager.default.fileExists(atPath: local.path(percentEncoded: false)) {
-                try await HTTP.send(URLRequest(url: url)).data.write(to: local)
-            }
+            let local = try await downloadedArchive(url)
             let archive = try self.archive(at: local)
             guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
             return try archive.extract(entry)
@@ -164,6 +185,37 @@ actor ImageLoader {
         case .pdf, .text:
             throw SourceError("This page can't be saved as an image")
         }
+    }
+
+    private static let archiveFolder = URL.cachesDirectory.appending(path: "Archives", directoryHint: .isDirectory)
+
+    /// The local copy of a remote ZIP. Pages asked for at the same time share one download.
+    private func downloadedArchive(_ url: URL) async throws -> URL {
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        let local = Self.archiveFolder.appending(path: "\(name).zip")
+        if FileManager.default.fileExists(atPath: local.path(percentEncoded: false)) { return local }
+        if let running = archiveDownloads[url] { return try await running.value }
+        let task = Task<URL, Error> {
+            let response = try await HTTP.send(URLRequest(url: url))
+            guard (200..<300).contains(response.status) else { throw SourceError("Archive HTTP \(response.status)") }
+            try FileManager.default.createDirectory(at: Self.archiveFolder, withIntermediateDirectories: true)
+            Self.trimArchives(keeping: 8)
+            try response.data.write(to: local, options: .atomic)
+            return local
+        }
+        archiveDownloads[url] = task
+        defer { archiveDownloads[url] = nil }
+        return try await task.value
+    }
+
+    private static func trimArchives(keeping limit: Int) {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: archiveFolder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        guard files.count > limit else { return }
+        func date(_ file: URL) -> Date {
+            (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        }
+        for file in files.sorted(by: { date($0) < date($1) }).prefix(files.count - limit) { try? fm.removeItem(at: file) }
     }
 
     private func archive(at url: URL) throws -> ZipArchive {
@@ -201,7 +253,8 @@ actor ImageLoader {
         case .pdf(let url, let index):
             guard let doc = PDFDocument(url: url), let pdfPage = doc.page(at: index) else { throw SourceError("Could not open PDF page") }
             let bounds = pdfPage.bounds(for: .mediaBox)
-            let scale = min(maxDimension / max(bounds.width, bounds.height), 4)
+            guard bounds.width > 0, bounds.height > 0 else { throw SourceError("Empty PDF page") }
+            let scale = min(decodeLimit(width: bounds.width * 4, height: bounds.height * 4, limit: maxDimension) / max(bounds.width, bounds.height), 4)
             let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
             return pdfPage.thumbnail(of: size, for: .mediaBox)
         case .text(let text):
@@ -211,6 +264,16 @@ actor ImageLoader {
         }
     }
 
+    /// The longest side to decode a picture at. Ordinary pages are capped at `limit`. A long webtoon strip is judged by
+    /// its width instead (capping its height would shrink it to a blurry sliver), within what memory and the GPU allow.
+    nonisolated static func decodeLimit(width: CGFloat, height: CGFloat, limit: CGFloat) -> CGFloat {
+        let short = min(width, height), long = max(width, height)
+        guard limit >= pageDimension, short > 0, long > limit, long / short > 2.2 else { return limit }
+        let maxPixels: CGFloat = 24_000_000
+        let scale = min(1, 1600 / short, 16_000 / long, (maxPixels / (short * long)).squareRoot())
+        return max(limit, (long * scale).rounded(.down))
+    }
+
     /// Downsampling decode via ImageIO keeps memory low for huge scans.
     nonisolated static func decode(_ data: Data, maxDimension: CGFloat) throws -> UIImage {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
@@ -218,11 +281,14 @@ actor ImageLoader {
             if let image = UIImage(data: data) { return image }
             throw SourceError("Unreadable image")
         }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any]
+        let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+        let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
         let thumbOptions = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+            kCGImageSourceThumbnailMaxPixelSize: decodeLimit(width: CGFloat(width), height: CGFloat(height), limit: maxDimension),
         ] as CFDictionary
         if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions) {
             return UIImage(cgImage: cg)
@@ -242,8 +308,18 @@ actor ImageLoader {
         }
     }
 
+    /// Empties every image cache: decoded pages, downloaded bytes, covers and fetched archives.
     func clearMemory() {
         cache.removeAllObjects()
+        Self.dataCache.removeAllObjects()
+        ThumbnailCache.clear()
         archives.removeAll()
+        try? FileManager.default.removeItem(at: Self.archiveFolder)
+        // Copies left behind by versions before 0.5.0, which never found them again.
+        let caches = URL.cachesDirectory
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: caches.path(percentEncoded: false))) ?? []
+        where name.hasPrefix("archive-") && name.hasSuffix(".zip") {
+            try? FileManager.default.removeItem(at: caches.appending(path: name))
+        }
     }
 }

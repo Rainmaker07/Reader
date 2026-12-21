@@ -16,6 +16,7 @@ struct MangaDetailView: View {
     @State private var session: ReaderSession?
     @State private var ascending = false
     @State private var offline = false
+    @State private var loaded = false
 
     init(manga: Manga) {
         _manga = State(initialValue: manga)
@@ -35,12 +36,16 @@ struct MangaDetailView: View {
     /// Most recently read unfinished chapter, else the oldest unread one.
     private var continueTarget: (chapter: Chapter, page: Int)? {
         let map = progressByChapter
-        if let last = progress.sorted(by: { $0.updatedAt > $1.updatedAt }).first,
+        if let last = progress.max(by: { $0.updatedAt < $1.updatedAt }),
            let chapter = chapters.first(where: { $0.id == last.chapterId }) {
             if !last.completed { return (chapter, last.page) }
-            if let index = chapters.firstIndex(of: chapter), index > 0 { return (chapters[index - 1], 0) }
+            // Finished: on to the next one after it that isn't.
+            if let index = chapters.firstIndex(where: { $0.id == chapter.id }),
+               let next = chapters[..<index].last(where: { map[$0.id]?.completed != true }) {
+                return (next, map[next.id]?.page ?? 0)
+            }
         }
-        if let firstUnread = chapters.last(where: { map[$0.id]?.completed != true }) { return (firstUnread, 0) }
+        if let firstUnread = chapters.last(where: { map[$0.id]?.completed != true }) { return (firstUnread, map[firstUnread.id]?.page ?? 0) }
         return chapters.last.map { ($0, 0) }
     }
 
@@ -80,8 +85,9 @@ struct MangaDetailView: View {
                 }
             }
         }
-        .refreshable { await load() }
-        .task { await load() }
+        // In its own task: the pull gesture's task can be cancelled when the screen redraws.
+        .refreshable { await Task { await load() }.value }
+        .task { if !loaded { await load() } }
         .fullScreenCover(item: $session) { session in
             ReaderView(session: session)
         }
@@ -335,35 +341,44 @@ struct MangaDetailView: View {
     // MARK: Actions
 
     private func load() async {
-        guard let source else {
+        // The list from last time shows straight away while a fresh one loads.
+        if chapters.isEmpty, let saved = ChapterCache.load(for: manga.key) { chapters = saved }
+        loading = true
+        error = nil
+        guard let source = await manager.loadedSource(id: manga.sourceId) else {
             // Source missing (or uninstalled): fall back to what is saved on the device.
             showOffline(reason: "The source for this title is not installed.")
             loading = false
             return
         }
-        loading = true
-        error = nil
+        let key = manga.key
         async let detailsTask = source.mangaDetails(manga)
         async let chaptersTask = source.chapters(for: manga)
         do {
             let details = try await detailsTask
-            manga = details
+            guard !Task.isCancelled else { return }
+            if details != manga { manga = details }
             libraryEntry?.update(with: details)
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
         do {
-            let loaded = try await chaptersTask
-            chapters = loaded
+            let fresh = try await chaptersTask
+            guard !Task.isCancelled else { return }
+            if fresh != chapters { chapters = fresh }
             offline = false
             error = nil
-            ChapterCache.save(loaded, for: manga.key)
+            loaded = true
+            Task.detached(priority: .utility) { ChapterCache.save(fresh, for: key) }
             if let entry = libraryEntry {
                 let readIds = Set(progress.filter(\.completed).map(\.chapterId))
-                entry.unreadCount = chapters.filter { !readIds.contains($0.id) }.count
-                entry.lastChapterCount = chapters.count
+                entry.unreadCount = fresh.filter { !readIds.contains($0.id) }.count
+                entry.lastChapterCount = fresh.count
             }
         } catch {
+            // Left before the answer came: that isn't the same as being offline.
+            guard !Task.isCancelled else { return }
             showOffline(reason: error.localizedDescription)
         }
         loading = false
@@ -399,9 +414,10 @@ struct MangaDetailView: View {
 
     private func setRead(_ read: Bool, chapters targets: [Chapter]) {
         let map = progressByChapter
+        let mangaData = try? JSONEncoder().encode(manga)
         for chapter in targets {
             let record = map[chapter.id] ?? {
-                let p = ChapterProgress(manga: manga, chapter: chapter)
+                let p = ChapterProgress(manga: manga, chapter: chapter, mangaData: mangaData)
                 context.insert(p)
                 return p
             }()

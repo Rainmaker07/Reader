@@ -146,6 +146,8 @@ final class CloudflareSolver {
         guard let host = url.host()?.lowercased() else { return false }
         // After a cancel, don't pop the sheet again for every image on the page.
         if let date = declined[host], Date().timeIntervalSince(date) < 120 { return false }
+        // Nobody is there to pass a check during a background refresh; waiting would only hang it.
+        guard UIApplication.shared.applicationState != .background else { return false }
         return await withCheckedContinuation { continuation in
             let isFirst = waiters[host] == nil
             waiters[host, default: []].append(continuation)
@@ -161,8 +163,14 @@ final class CloudflareSolver {
     /// Opens `url` and waits until the user taps Done or Cancel. Used when a source asks for a bypass itself.
     func solveManually(url: URL) async -> Bool {
         guard let host = url.host()?.lowercased() else { return false }
+        // Details and chapters load together and fail together: don't ask again right after a cancel.
+        if let date = declined[host], Date().timeIntervalSince(date) < 15 { return false }
+        guard UIApplication.shared.applicationState != .background else { return false }
         return await withCheckedContinuation { continuation in
+            let isFirst = waiters[host] == nil
             waiters[host, default: []].append(continuation)
+            // A check for this site is already open or under way: share its result instead of queueing a second page.
+            guard isFirst else { return }
             let challenge = Challenge(url: url, host: host, automatic: false)
             Task {
                 if await silentSolve(url: url, host: host) { complete(challenge, solved: true) } else { enqueue(challenge) }
@@ -220,12 +228,14 @@ final class CloudflareSolver {
     }
 
     private func complete(_ challenge: Challenge, solved: Bool) {
-        if challenge.automatic {
-            declined[challenge.host] = solved ? nil : Date()
-        } else if solved {
+        let waiting = waiters.removeValue(forKey: challenge.host) ?? []
+        if solved {
             declined[challenge.host] = nil
+        } else if challenge.automatic || !waiting.isEmpty {
+            // Closing a site you opened yourself isn't a refusal; cancelling a check that something waits for is.
+            declined[challenge.host] = Date()
         }
-        for waiter in waiters.removeValue(forKey: challenge.host) ?? [] {
+        for waiter in waiting {
             waiter.resume(returning: solved)
         }
     }

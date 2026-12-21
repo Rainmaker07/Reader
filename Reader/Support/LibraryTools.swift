@@ -26,64 +26,82 @@ enum LibraryUpdater {
         chapters.filter { !read.contains($0.id) }.count
     }
 
-    /// Re-reads each title's chapter list from its source (three at a time).
+    /// The ids of the chapters read, for the given titles (or all of them).
+    private static func readIds(_ context: ModelContext, mangaKey: String? = nil) -> [String: Set<String>] {
+        var filter = #Predicate<ChapterProgress> { $0.completed }
+        if let key = mangaKey { filter = #Predicate<ChapterProgress> { $0.completed && $0.mangaKey == key } }
+        let completed = (try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: filter))) ?? []
+        return Dictionary(grouping: completed, by: \.mangaKey).mapValues { Set($0.map(\.chapterId)) }
+    }
+
+    /// Records one title's answer. `chapters` is nil when its source failed.
+    private static func apply(_ chapters: [Chapter]?, to entry: LibraryEntry, context: ModelContext, summary: inout Summary) {
+        // The title can have been removed from the library while its source was answering.
+        guard entry.modelContext != nil, !entry.isDeleted else { return }
+        summary.checked += 1
+        // A title doesn't lose all its chapters: an empty answer is a source that is having trouble.
+        guard let chapters, !chapters.isEmpty || entry.lastChapterCount == 0 else {
+            summary.failed += 1
+            return
+        }
+        let gained = entry.lastChapterCount > 0 ? max(0, chapters.count - entry.lastChapterCount) : 0
+        if gained > 0 { summary.updated.append((entry.title, gained)) }
+        entry.lastChapterCount = chapters.count
+        // Read now, not at the start: chapters may have been read during the refresh.
+        entry.unreadCount = unread(chapters, read: readIds(context, mangaKey: entry.key)[entry.key] ?? [])
+        entry.lastCheckedAt = .now
+    }
+
+    /// Re-reads each title's chapter list from its source, a few at a time.
     @discardableResult
     static func refresh(context: ModelContext, notify: Bool = false) async -> Summary {
+        // Right after launch the extensions may still be starting.
+        await SourceManager.shared.ready()
         let entries = ((try? context.fetch(FetchDescriptor<LibraryEntry>())) ?? [])
             .filter { $0.sourceId != LocalSource.sourceId }
-        let completed = (try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.completed }))) ?? []
-        let readByManga = Dictionary(grouping: completed, by: \.mangaKey).mapValues { Set($0.map(\.chapterId)) }
 
         var summary = Summary()
-        var index = 0
-        while index < entries.count, !Task.isCancelled {
-            let batch = Array(entries[index..<min(index + 3, entries.count)])
-            index += 3
-            let results = await withTaskGroup(of: (String, Result<[Chapter], Error>).self) { group -> [String: Result<[Chapter], Error>] in
-                for entry in batch {
-                    let manga = entry.manga
-                    let key = entry.key
-                    group.addTask {
-                        guard let source = await SourceManager.shared.source(id: manga.sourceId) else {
-                            return (key, .failure(SourceError("Source not installed")))
-                        }
-                        do { return (key, .success(try await source.chapters(for: manga))) } catch { return (key, .failure(error)) }
-                    }
+        await withTaskGroup(of: (Int, [Chapter]?).self) { group in
+            var next = 0
+            while next < entries.count, !Task.isCancelled {
+                if next >= 5, let (index, chapters) = await group.next() {
+                    apply(chapters, to: entries[index], context: context, summary: &summary)
                 }
-                var collected: [String: Result<[Chapter], Error>] = [:]
-                for await (key, result) in group { collected[key] = result }
-                return collected
+                let index = next
+                next += 1
+                let entry = entries[index]
+                guard entry.modelContext != nil, !entry.isDeleted else { continue }
+                let manga = entry.manga
+                group.addTask {
+                    guard let source = await SourceManager.shared.source(id: manga.sourceId),
+                          let chapters = try? await source.chapters(for: manga) else { return (index, nil) }
+                    ChapterCache.save(chapters, for: manga.key)
+                    return (index, chapters)
+                }
             }
-            for entry in batch {
-                summary.checked += 1
-                switch results[entry.key] {
-                case .success(let chapters)?:
-                    ChapterCache.save(chapters, for: entry.key)
-                    let gained = entry.lastChapterCount > 0 ? max(0, chapters.count - entry.lastChapterCount) : 0
-                    if gained > 0 { summary.updated.append((entry.title, gained)) }
-                    entry.lastChapterCount = chapters.count
-                    entry.unreadCount = unread(chapters, read: readByManga[entry.key] ?? [])
-                    entry.lastCheckedAt = .now
-                case .failure?, nil:
-                    summary.failed += 1
-                }
+            for await (index, chapters) in group {
+                apply(chapters, to: entries[index], context: context, summary: &summary)
             }
         }
-        UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: lastRefreshKey)
+        // Only a refresh that worked counts, so one with no connection is tried again.
+        if !Task.isCancelled, summary.checked > summary.failed {
+            UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: lastRefreshKey)
+        }
         if notify, UserDefaults.standard.bool(forKey: notifyKey), !summary.updated.isEmpty {
             await postNotification(summary)
         }
         return summary
     }
 
-    /// Recounts unread chapters from the cached chapter lists, with no network.
-    static func recount(context: ModelContext) {
-        let entries = (try? context.fetch(FetchDescriptor<LibraryEntry>())) ?? []
-        let completed = (try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.completed }))) ?? []
-        let readByManga = Dictionary(grouping: completed, by: \.mangaKey).mapValues { Set($0.map(\.chapterId)) }
+    /// Recounts unread chapters from the cached chapter lists, with no network. With `keys`, only for those titles.
+    static func recount(context: ModelContext, keys: Set<String>? = nil) {
+        let entries = ((try? context.fetch(FetchDescriptor<LibraryEntry>())) ?? []).filter { keys?.contains($0.key) ?? true }
+        guard !entries.isEmpty else { return }
+        let read = readIds(context, mangaKey: entries.count == 1 ? entries[0].key : nil)
         for entry in entries {
             if let chapters = ChapterCache.load(for: entry.key) {
-                entry.unreadCount = unread(chapters, read: readByManga[entry.key] ?? [])
+                let count = unread(chapters, read: read[entry.key] ?? [])
+                if entry.unreadCount != count { entry.unreadCount = count }
             }
         }
     }
@@ -93,12 +111,13 @@ enum LibraryUpdater {
     static func markAll(_ entry: LibraryEntry, read: Bool, context: ModelContext) -> Bool {
         guard let chapters = ChapterCache.load(for: entry.key), !chapters.isEmpty else { return false }
         let manga = entry.manga
+        let mangaData = try? JSONEncoder().encode(manga)
         let mangaKey = entry.key
         let existing = (try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.mangaKey == mangaKey }))) ?? []
         var byChapter = Dictionary(existing.map { ($0.chapterId, $0) }, uniquingKeysWith: { a, _ in a })
         for chapter in chapters {
             let record = byChapter[chapter.id] ?? {
-                let created = ChapterProgress(manga: manga, chapter: chapter)
+                let created = ChapterProgress(manga: manga, chapter: chapter, mangaData: mangaData)
                 context.insert(created)
                 byChapter[chapter.id] = created
                 return created
@@ -142,9 +161,10 @@ enum BackgroundRefresh {
     /// Call once, before the app finishes launching.
     @MainActor
     static func register() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
             guard let task = task as? BGAppRefreshTask else { return }
             schedule()
+            let finish = MainActor.assumeIsolated { Finish(task) }
             let work = Task { @MainActor in
                 // With library encryption on and the app locked, this opens only the everyday part of the library.
                 if let session = Vault.shared.backgroundSession() {
@@ -153,9 +173,24 @@ enum BackgroundRefresh {
                     try? context.save()
                     session.commit()
                 }
-                task.setTaskCompleted(success: !Task.isCancelled)
+                finish(success: !Task.isCancelled)
             }
-            task.expirationHandler = { work.cancel() }
+            // The system ends the app if it isn't told in time, and a source can be slow to notice it was cancelled.
+            task.expirationHandler = {
+                work.cancel()
+                Task { @MainActor in finish(success: false) }
+            }
+        }
+    }
+
+    /// Reports a background task as done exactly once.
+    @MainActor
+    private final class Finish {
+        private var task: BGAppRefreshTask?
+        init(_ task: BGAppRefreshTask) { self.task = task }
+        func callAsFunction(success: Bool) {
+            task?.setTaskCompleted(success: success)
+            task = nil
         }
     }
 
@@ -233,8 +268,8 @@ struct BackupDocument: FileDocument {
 
 @MainActor
 enum BackupManager {
-    /// The library, shelves and reading progress in a context, as backup records.
-    static func libraryBackup(_ context: ModelContext) -> Backup {
+    /// The library, shelves and reading progress in a context, as backup records. Runs on whichever thread owns the context.
+    nonisolated static func libraryBackup(_ context: ModelContext) -> Backup {
         var backup = Backup()
         backup.entries = ((try? context.fetch(FetchDescriptor<LibraryEntry>())) ?? []).map {
             .init(key: $0.key, sourceId: $0.sourceId, mangaId: $0.mangaId, title: $0.title, coverURLString: $0.coverURLString,
@@ -294,16 +329,7 @@ enum BackupManager {
                 if let read = item.lastReadAt, read > (entry.lastReadAt ?? .distantPast) { entry.lastReadAt = read }
                 continue
             }
-            let manga = item.mangaData.flatMap { try? JSONDecoder().decode(Manga.self, from: $0) }
-                ?? Manga(sourceId: item.sourceId, id: item.mangaId, title: item.title, coverURL: item.coverURLString.flatMap(URL.init(string:)))
-            let entry = LibraryEntry(manga: manga)
-            entry.addedAt = item.addedAt
-            entry.lastReadAt = item.lastReadAt
-            entry.categoryIds = item.categoryIds
-            entry.lastChapterCount = item.lastChapterCount
-            entry.unreadCount = item.unreadCount
-            entry.lastCheckedAt = item.lastCheckedAt
-            context.insert(entry)
+            context.insert(LibraryEntry(record: item))
             result.entries += 1
         }
 
@@ -318,16 +344,7 @@ enum BackupManager {
                 record.updatedAt = item.updatedAt
                 continue
             }
-            let manga = item.mangaData.flatMap { try? JSONDecoder().decode(Manga.self, from: $0) }
-                ?? Manga(sourceId: item.sourceId, id: item.mangaId, title: item.mangaTitle)
-            let chapter = item.chapterData.flatMap { try? JSONDecoder().decode(Chapter.self, from: $0) }
-                ?? Chapter(id: item.chapterId, title: item.chapterTitle)
-            let record = ChapterProgress(manga: manga, chapter: chapter)
-            record.page = item.page
-            record.pageCount = item.pageCount
-            record.completed = item.completed
-            record.updatedAt = item.updatedAt
-            context.insert(record)
+            context.insert(ChapterProgress(record: item))
             result.progress += 1
         }
         try? context.save()

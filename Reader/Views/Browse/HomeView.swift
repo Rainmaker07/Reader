@@ -40,11 +40,14 @@ struct HomeView: View {
                     } actions: {
                         Button("Try Again") { Task { await load() } }.buttonStyle(.glass)
                     }
+                } else if let home, home.components.isEmpty {
+                    ContentUnavailableView("Nothing Here", systemImage: "square.stack",
+                                           description: Text("This source's home page is empty. Try Browse or search."))
                 }
             }
             .padding(.vertical)
         }
-        .refreshable { await load() }
+        .refreshable { await Task { await load() }.value }
         .task { if home == nil { await load() } }
     }
 
@@ -54,6 +57,7 @@ struct HomeView: View {
         do {
             home = try await source.home()
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
         loading = false
@@ -73,7 +77,7 @@ struct HomeView: View {
                 switch component.kind {
                 case .imageScroller(let links, _, _, _):
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 12) {
+                        LazyHStack(spacing: 12) {
                             ForEach(Array(visible(links).enumerated()), id: \.offset) { _, link in
                                 linkView(link) {
                                     RemoteImage(url: link.imageURL, sourceId: source.info.id, maxDimension: 900)
@@ -87,7 +91,7 @@ struct HomeView: View {
 
                 case .bigScroller(let mangas, _):
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
+                        LazyHStack(spacing: 14) {
                             ForEach(visible(mangas)) { manga in
                                 NavigationLink(value: manga) { BigCard(manga: manga, sourceId: source.info.id) }
                                     .buttonStyle(.plain)
@@ -98,7 +102,7 @@ struct HomeView: View {
 
                 case .scroller(let links, _):
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 12) {
+                        LazyHStack(alignment: .top, spacing: 12) {
                             ForEach(Array(visible(links).enumerated()), id: \.offset) { _, link in
                                 linkView(link) {
                                     CoverCard(title: link.title, coverURL: link.imageURL, sourceId: source.info.id, subtitle: link.subtitle)
@@ -110,7 +114,7 @@ struct HomeView: View {
                     }
 
                 case .mangaList(let ranking, _, let links, _):
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(visible(links).enumerated()), id: \.offset) { index, link in
                             linkView(link) {
                                 HStack(spacing: 12) {
@@ -137,7 +141,7 @@ struct HomeView: View {
                     }
 
                 case .mangaChapterList(_, let entries, _):
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(entries.filter { access.allows($0.manga) }.enumerated()), id: \.offset) { _, entry in
                             NavigationLink(value: entry.manga) {
                                 HStack(spacing: 12) {
@@ -174,7 +178,7 @@ struct HomeView: View {
                     }
 
                 case .links(let links):
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(visible(links).enumerated()), id: \.offset) { _, link in
                             linkView(link) {
                                 HStack {

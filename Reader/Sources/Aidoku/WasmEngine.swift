@@ -9,8 +9,8 @@ enum WasmArg {
         switch self {
         case .i32(let v): v
         case .i64(let v): Int32(truncatingIfNeeded: v)
-        case .f32(let v): Int32(v)
-        case .f64(let v): Int32(v)
+        case .f32(let v): Double(v).clampedInt32
+        case .f64(let v): v.clampedInt32
         }
     }
     var int: Int { Int(i32) }
@@ -18,8 +18,8 @@ enum WasmArg {
         switch self {
         case .i32(let v): Int64(v)
         case .i64(let v): v
-        case .f32(let v): Int64(v)
-        case .f64(let v): Int64(v)
+        case .f32(let v): Double(v).clampedInt64
+        case .f64(let v): v.clampedInt64
         }
     }
     var double: Double {

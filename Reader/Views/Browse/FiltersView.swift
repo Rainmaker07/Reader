@@ -96,7 +96,14 @@ struct FilterRow: View {
             } else {
                 Toggle(name ?? filter.title ?? "", isOn: Binding(
                     get: { state == 1 },
-                    set: { selection.set(filter.id, .check($0 ? 1 : 0)) }))
+                    set: { on in
+                        // Without an "exclude" state, off means no filter, unless the source has it on by default.
+                        if !on, defaultValue != true {
+                            selection.values[filter.id] = nil
+                        } else {
+                            selection.set(filter.id, .check(on ? 1 : 0))
+                        }
+                    }))
             }
 
         case .select(_, _, let options, let ids, let defaultValue):
@@ -132,9 +139,9 @@ struct FilterRow: View {
             VStack(alignment: .leading) {
                 if let title = filter.title { Text(title) }
                 HStack {
-                    TextField("From", text: rangeText(current.0, update: { selection.set(filter.id, .range(from: $0, to: current.1)) }))
+                    RangeField(title: "From", value: current.0) { setRange(from: $0, to: current.1) }
                     Text("–")
-                    TextField("To", text: rangeText(current.1, update: { selection.set(filter.id, .range(from: current.0, to: $0)) }))
+                    RangeField(title: "To", value: current.1) { setRange(from: current.0, to: $0) }
                 }
                 .keyboardType(decimal ? .decimalPad : .numberPad)
                 .textFieldStyle(.roundedBorder)
@@ -154,9 +161,41 @@ struct FilterRow: View {
         return defIn.count + defEx.count
     }
 
-    private func rangeText(_ value: Float?, update: @escaping (Float?) -> Void) -> Binding<String> {
-        Binding(get: { value.map { "\($0)" } ?? "" },
-                set: { update(Float($0)) })
+    private func setRange(from: Float?, to: Float?) {
+        if from == nil, to == nil {
+            selection.values[filter.id] = nil
+        } else {
+            selection.set(filter.id, .range(from: from, to: to))
+        }
+    }
+}
+
+/// A number field that keeps the text as typed; turning it into a number and back on every key made "1" into "1.0".
+private struct RangeField: View {
+    let title: String
+    let value: Float?
+    let update: (Float?) -> Void
+    @State private var text = ""
+
+    /// Decimal pads type the region's own separator.
+    private static func number(_ text: String) -> Float? { Float(text.replacingOccurrences(of: ",", with: ".")) }
+
+    private static func label(_ value: Float?) -> String {
+        guard let value else { return "" }
+        return value == value.rounded() && abs(value) < 1e9 ? String(Int(value)) : "\(value)"
+    }
+
+    var body: some View {
+        TextField(title, text: $text)
+            .onAppear { text = Self.label(value) }
+            .onChange(of: text) { _, new in
+                let number = Self.number(new)
+                if number != value { update(number) }
+            }
+            .onChange(of: value) { _, new in
+                // Changed from outside, for example by Reset.
+                if new != Self.number(text) { text = Self.label(new) }
+            }
     }
 }
 

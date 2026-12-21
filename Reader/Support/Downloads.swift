@@ -28,7 +28,7 @@ final class DownloadManager {
         var mangaData: Data?
         var chapterData: Data?
 
-        var manga: Manga? { mangaData.flatMap { try? JSONDecoder().decode(Manga.self, from: $0) } }
+        var manga: Manga? { mangaData.flatMap { MangaCoder.decode($0) } }
         var chapter: Chapter? { chapterData.flatMap { try? JSONDecoder().decode(Chapter.self, from: $0) } }
     }
 
@@ -209,22 +209,33 @@ final class DownloadManager {
 
     private func startWorker() {
         guard worker == nil else { return }
-        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Downloads") { [weak self] in
-            Task { @MainActor in self?.cancelAll() }
-        }
         worker = Task { [weak self] in
             while let self, let job = self.queue.first {
                 self.queue.removeFirst()
+                self.beginBackgroundTime()
                 await self.process(job)
             }
             guard let self else { return }
             self.worker = nil
             self.currentId = nil
-            if self.backgroundTask != .invalid {
-                UIApplication.shared.endBackgroundTask(self.backgroundTask)
-                self.backgroundTask = .invalid
-            }
+            self.endBackgroundTime()
         }
+    }
+
+    /// Asks for time to go on after leaving the app. When it runs out the app is paused, not the queue emptied:
+    /// downloading goes on when the app is opened again.
+    private func beginBackgroundTime() {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Downloads") { [weak self] in
+            // The system calls this on the main thread and ends the app unless the time is given back before it returns.
+            MainActor.assumeIsolated { self?.endBackgroundTime() }
+        }
+    }
+
+    private func endBackgroundTime() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     private func process(_ job: Job) async {
@@ -239,7 +250,7 @@ final class DownloadManager {
         let finalFolder = folder(id)
         let partial = finalFolder.appendingPathExtension("partial")
         do {
-            guard let source = SourceManager.shared.source(id: job.manga.sourceId) else {
+            guard let source = await SourceManager.shared.loadedSource(id: job.manga.sourceId) else {
                 throw SourceError("The source for this title is not installed.")
             }
             let sealing = try Vault.shared.sealing(for: job.manga)
@@ -256,22 +267,23 @@ final class DownloadManager {
             }
 
             var bytes: Int64 = 0
-            let indices = Array(pages.indices)
-            for start in stride(from: 0, to: indices.count, by: 3) {
-                if cancelled.contains(id) { throw CancellationError() }
-                let batch = indices[start..<min(start + 3, indices.count)]
-                let used = headers
-                try await withThrowingTaskGroup(of: Int64.self) { group in
-                    for index in batch {
-                        let page = pages[index]
-                        group.addTask { try await Self.save(page, index: index, to: partial, headers: used, sealing: sealing) }
-                    }
-                    for try await size in group {
+            let used = headers
+            try await withThrowingTaskGroup(of: Int64.self) { group in
+                for (index, page) in pages.enumerated() {
+                    // Three at a time, starting the next one as soon as one is done.
+                    if index >= 3, let size = try await group.next() {
                         bytes += size
                         progress[id]?.done += 1
                     }
+                    if cancelled.contains(id) { throw CancellationError() }
+                    group.addTask { try await Self.save(page, index: index, to: partial, headers: used, sealing: sealing) }
+                }
+                for try await size in group {
+                    bytes += size
+                    progress[id]?.done += 1
                 }
             }
+            if cancelled.contains(id) { throw CancellationError() }
 
             let record = Record(
                 id: id, mangaKey: job.manga.key, sourceId: job.manga.sourceId, mangaTitle: job.manga.title,
@@ -298,7 +310,7 @@ final class DownloadManager {
         }
     }
 
-    /// Saves one page into `dir`, trying twice before giving up.
+    /// Saves one page into `dir`, trying three times before giving up.
     private nonisolated static func save(_ page: Page, index: Int, to dir: URL, headers: [String: String], sealing: FileVault.Sealing?) async throws -> Int64 {
         let name = String(format: "%04d", index + 1)
         if case .text(let text) = page {
@@ -307,15 +319,16 @@ final class DownloadManager {
             return Int64(data.count)
         }
         var lastError: Error = SourceError("Download failed")
-        for attempt in 0..<2 {
+        for attempt in 0..<3 {
             do {
                 let data = try await ImageLoader.shared.fetchData(page, headers: headers)
                 guard ImageLoader.isImage(data) else { throw SourceError("A page did not download as an image.") }
                 try FileVault.write(data, to: dir.appending(path: "\(name).img"), sealing: sealing)
                 return Int64(data.count)
             } catch {
+                try Task.checkCancellation()
                 lastError = error
-                try await Task.sleep(for: .milliseconds(400 * (attempt + 1)))
+                if attempt < 2 { try await Task.sleep(for: .milliseconds(500 * (attempt + 1))) }
             }
         }
         throw lastError

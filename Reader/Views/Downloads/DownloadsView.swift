@@ -30,7 +30,10 @@ struct DownloadsView: View {
 
     private var activeIds: [String] { downloads.progress.keys.filter { isVisible(id: $0) }.sorted() }
 
+    private var failedIds: [String] { downloads.errors.keys.filter { isVisible(id: $0) }.sorted() }
+
     var body: some View {
+        let groups = groups, activeIds = activeIds, failedIds = failedIds
         List {
             if !activeIds.isEmpty {
                 Section {
@@ -53,16 +56,16 @@ struct DownloadsView: View {
                     HStack {
                         Text("Downloading")
                         Spacer()
-                        Button("Cancel All") { downloads.cancelAll() }
+                        Button("Cancel All") { activeIds.forEach { downloads.cancel($0) } }
                             .font(.caption.weight(.semibold))
                             .textCase(nil)
                     }
                 }
             }
 
-            if !downloads.errors.isEmpty {
+            if !failedIds.isEmpty {
                 Section("Failed") {
-                    ForEach(downloads.errors.keys.filter { isVisible(id: $0) }.sorted(), id: \.self) { id in
+                    ForEach(failedIds, id: \.self) { id in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(downloads.titles[id] ?? id).lineLimit(2)
                             Text(downloads.errors[id] ?? "").font(.caption).foregroundStyle(.red)
@@ -123,7 +126,7 @@ struct DownloadsView: View {
         }
         .navigationTitle("Downloads")
         .overlay {
-            if groups.isEmpty && activeIds.isEmpty && downloads.errors.keys.allSatisfy({ !isVisible(id: $0) }) {
+            if groups.isEmpty && activeIds.isEmpty && failedIds.isEmpty {
                 ContentUnavailableView {
                     Label("No Downloads", systemImage: "arrow.down.circle")
                 } description: {

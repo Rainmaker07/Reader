@@ -28,10 +28,24 @@ final class LibraryEntry {
         addedAt = .now
     }
 
+    /// Rebuilds a saved entry without decoding and re-encoding its details.
+    init(record: Backup.Entry) {
+        key = record.key
+        sourceId = record.sourceId
+        mangaId = record.mangaId
+        title = record.title
+        coverURLString = record.coverURLString
+        mangaData = record.mangaData
+        addedAt = record.addedAt
+        lastReadAt = record.lastReadAt
+        lastChapterCount = record.lastChapterCount
+        unreadCount = record.unreadCount
+        categoryIds = record.categoryIds
+        lastCheckedAt = record.lastCheckedAt
+    }
+
     var manga: Manga {
-        if let mangaData, let decoded = try? JSONDecoder().decode(Manga.self, from: mangaData) {
-            return decoded
-        }
+        if let mangaData, let decoded = MangaCoder.decode(mangaData) { return decoded }
         return Manga(sourceId: sourceId, id: mangaId, title: title, coverURL: coverURLString.flatMap(URL.init(string:)))
     }
 
@@ -60,7 +74,8 @@ final class ChapterProgress {
     var completed: Bool
     var updatedAt: Date
 
-    init(manga: Manga, chapter: Chapter) {
+    /// `mangaData` can be passed in when many records of one title are made, so it is encoded only once.
+    init(manga: Manga, chapter: Chapter, mangaData encoded: Data? = nil) {
         key = "\(manga.key)|\(chapter.id)"
         mangaKey = manga.key
         sourceId = manga.sourceId
@@ -69,7 +84,7 @@ final class ChapterProgress {
         mangaTitle = manga.title
         chapterTitle = chapter.displayTitle
         coverURLString = manga.coverURL?.absoluteString
-        mangaData = try? JSONEncoder().encode(manga)
+        mangaData = encoded ?? (try? JSONEncoder().encode(manga))
         chapterData = try? JSONEncoder().encode(chapter)
         page = 0
         pageCount = 0
@@ -77,7 +92,25 @@ final class ChapterProgress {
         updatedAt = .now
     }
 
-    var manga: Manga? { mangaData.flatMap { try? JSONDecoder().decode(Manga.self, from: $0) } }
+    /// Rebuilds a saved record without decoding and re-encoding its details.
+    init(record: Backup.Progress) {
+        key = record.key
+        mangaKey = record.mangaKey
+        sourceId = record.sourceId
+        mangaId = record.mangaId
+        chapterId = record.chapterId
+        mangaTitle = record.mangaTitle
+        chapterTitle = record.chapterTitle
+        coverURLString = record.coverURLString
+        mangaData = record.mangaData
+        chapterData = record.chapterData
+        page = record.page
+        pageCount = record.pageCount
+        completed = record.completed
+        updatedAt = record.updatedAt
+    }
+
+    var manga: Manga? { mangaData.flatMap { MangaCoder.decode($0) } }
     var chapter: Chapter? { chapterData.flatMap { try? JSONDecoder().decode(Chapter.self, from: $0) } }
 }
 

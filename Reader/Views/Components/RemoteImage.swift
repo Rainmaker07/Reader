@@ -8,6 +8,8 @@ struct RemoteImage: View {
     var contentMode: ContentMode = .fill
 
     @State private var image: UIImage?
+    /// What `image` shows, so coming back on screen doesn't load it again and a new address replaces it.
+    @State private var shownURL: URL?
     @State private var failed = false
 
     init(url: URL?, sourceId: String? = nil, maxDimension: CGFloat = 600, contentMode: ContentMode = .fill) {
@@ -16,7 +18,9 @@ struct RemoteImage: View {
         self.maxDimension = maxDimension
         self.contentMode = contentMode
         // Covers seen before show on the very first frame instead of flashing a placeholder.
-        _image = State(initialValue: ThumbnailCache.peek(url, size: maxDimension))
+        let known = ThumbnailCache.peek(url, size: maxDimension)
+        _image = State(initialValue: known)
+        _shownURL = State(initialValue: known == nil ? nil : url)
     }
 
     var body: some View {
@@ -43,23 +47,45 @@ struct RemoteImage: View {
     }
 
     private func load() async {
-        guard let url else { failed = true; return }
-        failed = false
-        if let cached = ThumbnailCache.peek(url, size: maxDimension) {
-            image = cached
+        guard let url else {
+            image = nil
+            shownURL = nil
+            failed = true
             return
         }
+        failed = false
+        if image != nil, shownURL == url { return }
+        if let cached = ThumbnailCache.peek(url, size: maxDimension) {
+            show(cached, for: url)
+            return
+        }
+        image = nil
         let page: Page = url.isFileURL ? .file(url) : .remote(url, headers: [:])
-        var headers: [String: String] = [:]
-        if !url.isFileURL, let sourceId, let source = await SourceManager.shared.source(id: sourceId) {
-            headers = await source.imageHeaders(for: url)
+        guard !url.isFileURL, let sourceId else {
+            do { try await fetch(page, for: url) } catch { if !Task.isCancelled { failed = true } }
+            return
         }
         do {
-            let loaded = try await ImageLoader.shared.image(for: page, headers: headers, maxDimension: maxDimension)
-            ThumbnailCache.store(loaded, for: url, size: maxDimension)
-            image = loaded
+            let source = SourceManager.shared.source(id: sourceId)
+            try await fetch(page, for: url, headers: await source?.imageHeaders(for: url) ?? [:])
         } catch {
-            failed = true
+            // Right after launch the extension may not have started yet; some covers need the headers it knows.
+            guard !Task.isCancelled else { return }
+            let waited = !SourceManager.shared.isReady
+            if waited, let source = await SourceManager.shared.loadedSource(id: sourceId),
+               (try? await fetch(page, for: url, headers: await source.imageHeaders(for: url))) != nil { return }
+            if !Task.isCancelled { failed = true }
         }
+    }
+
+    private func fetch(_ page: Page, for url: URL, headers: [String: String] = [:]) async throws {
+        let loaded = try await ImageLoader.shared.image(for: page, headers: headers, maxDimension: maxDimension)
+        ThumbnailCache.store(loaded, for: url, size: maxDimension)
+        if !Task.isCancelled { show(loaded, for: url) }
+    }
+
+    private func show(_ picture: UIImage, for url: URL) {
+        image = picture
+        shownURL = url
     }
 }

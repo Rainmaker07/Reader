@@ -127,6 +127,43 @@ enum ReadingMode: String, Codable, CaseIterable, Identifiable, Sendable {
 
 extension Double {
     var cleanNumber: String {
-        truncatingRemainder(dividingBy: 1) == 0 ? String(Int(self)) : String(format: "%g", self)
+        // `Int(exactly:)` also covers the huge or non-finite numbers a broken source can send.
+        if let whole = Int(exactly: self) { return String(whole) }
+        return String(format: "%g", self)
     }
+
+    /// Conversions that never trap: out-of-range values are clamped and NaN becomes 0.
+    var clampedInt64: Int64 {
+        if isNaN { return 0 }
+        if self >= 9_223_372_036_854_775_807 { return .max }
+        if self <= -9_223_372_036_854_775_808 { return .min }
+        return Int64(self)
+    }
+
+    var clampedInt32: Int32 { Int32(clamping: clampedInt64) }
+}
+
+/// Remembers decoded titles. Lists read `entry.manga` for every row on every redraw, and JSON decoding is what
+/// made those redraws slow. The stored bytes are the key, so a changed title is simply a different entry.
+enum MangaCoder {
+    private final class Box {
+        let manga: Manga
+        init(_ manga: Manga) { self.manga = manga }
+    }
+
+    nonisolated(unsafe) private static let cache: NSCache<NSData, Box> = {
+        let c = NSCache<NSData, Box>()
+        c.countLimit = 2000
+        return c
+    }()
+
+    static func decode(_ data: Data) -> Manga? {
+        let key = data as NSData
+        if let hit = cache.object(forKey: key) { return hit.manga }
+        guard let manga = try? JSONDecoder().decode(Manga.self, from: data) else { return nil }
+        cache.setObject(Box(manga), forKey: key)
+        return manga
+    }
+
+    static func clear() { cache.removeAllObjects() }
 }
