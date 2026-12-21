@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.4]
+
+### Fixed
+- Cloudflare sites that accept the check in the web view but still refuse the app afterwards (manhwa-raw.com). When a request is still blocked right after the check was passed, Reader now makes that site's requests from inside a web page of the site itself, the same way a browser does, instead of through the plain network layer. If that doesn't help either, it goes back to the old way.
+
 ## [0.4.3]
 
 ### Changed

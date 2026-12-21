@@ -86,9 +86,16 @@ enum HTTP {
 
         guard interactive, Cloudflare.isChallenge(response), let url = request.url else { return response }
         guard await CloudflareSolver.shared.solve(url: url) else { return response }
-        let retried = try await throttled(request, minInterval: minInterval, image: image)
+        var retried = try await throttled(request, minInterval: minInterval, image: image)
         if Cloudflare.isChallenge(retried), let host = url.host()?.lowercased() {
-            await CloudflareSolver.shared.silentDidNotHelp(host: host)
+            // The check was passed but URLSession is still refused: let the site's own page make the requests.
+            if await WebFetch.shared.adopt(host) {
+                retried = try await throttled(request, minInterval: minInterval, image: image)
+            }
+            if Cloudflare.isChallenge(retried) {
+                await WebFetch.shared.stop(host)
+                await CloudflareSolver.shared.silentDidNotHelp(host: host)
+            }
         }
         return retried
     }
@@ -112,6 +119,10 @@ enum HTTP {
     }
 
     private static func perform(_ request: URLRequest) async throws -> Response {
+        if let host = request.url?.host()?.lowercased(), await WebFetch.shared.handles(host),
+           let response = await WebFetch.shared.fetch(request) {
+            return response
+        }
         var request = request
         if let url = request.url, let clearance = Cloudflare.clearance(for: url) {
             // A clearance only counts with the User-Agent that earned it, so it wins over a source's own.
