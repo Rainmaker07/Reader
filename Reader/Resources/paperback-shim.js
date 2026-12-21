@@ -266,10 +266,60 @@
     } catch (e) { return null; }
   };
 
+  // Some Madara sites don't serve titles at `/<folder>/<name>/`, the address extensions build, but do open them by
+  // number (`/?p=<id>`). The number is known when the extension uses post ids (it saves name -> id); from that page
+  // we read the chapter list, and the links in it are the real chapter addresses.
+  const ok = (r) => !!r && r.status >= 200 && r.status < 300;
+  const listsChapters = (r) => ok(r) && /wp-manga-chapter/i.test(r.text || '');
+  const lastPart = (url) => { const parts = String(url).replace(/[?#].*$/, '').split('/').filter(Boolean); return parts[parts.length - 1] || ''; };
+  const samePart = (a, b) => { try { return decodeURIComponent(a) === decodeURIComponent(b); } catch (e) { return a === b; } };
+  const madaraTitleFallback = async (req, raw) => {
+    try {
+      if (raw.status !== 404) return null;
+      const m = /^(https?:\/\/[^/?#]+)\/([^/?#]+)\/([^/?#]+)((?:\/[^/?#]+)*)\/?(\?[^#]*)?$/.exec(req.url);
+      if (!m || m[2] === 'page' || m[3] === 'page') return null;
+      const origin = m[1], name = m[3], rest = m[4];
+      const id = Number(g.Application && g.Application.getState ? g.Application.getState(name) : NaN);
+      if (!(id > 0)) return null;
+      const chapter = rest && rest !== '/ajax/chapters' ? lastPart(rest) : null;
+      if (chapter && String(req.method || 'GET').toUpperCase() !== 'GET') return null;
+      const headers = Object.assign({}, req.headers || {});
+      Object.keys(headers).forEach((k) => { if (k.toLowerCase() === 'content-type') delete headers[k]; });
+      const page = await nativeFetch({ url: origin + '/?p=' + id, method: 'GET', headers });
+      if (!ok(page)) return null;
+      // Where the site itself says the title lives.
+      const said = page.url && page.url.indexOf('?p=') < 0 ? page.url
+        : (/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)/i.exec(page.text) || /<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)/i.exec(page.text) || [])[1];
+      const address = said && said.indexOf(origin) === 0 && said.indexOf('?') < 0 ? said.replace(/\/?$/, '/') : null;
+      let list = listsChapters(page) ? page : null;
+      if (!list) {
+        const post = Object.assign({}, headers, { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' });
+        if (address) list = await nativeFetch({ url: address + 'ajax/chapters/', method: 'POST', headers: post, body: '' });
+        if (!listsChapters(list)) {
+          list = await nativeFetch({ url: origin + '/wp-admin/admin-ajax.php', method: 'POST', headers: post, body: 'action=manga_get_chapters&manga=' + id });
+        }
+        if (!listsChapters(list)) list = null;
+      }
+      if (!chapter) return list;
+      let target = null;
+      String(list ? list.text : '').replace(/href=["']([^"'#]+)["']/gi, (_, href) => {
+        if (!target && samePart(lastPart(href), chapter)) target = href.replace(/&amp;/g, '&');
+        return '';
+      });
+      if (!target && address) target = address + chapter + '/';
+      if (!target) return null;
+      if (target[0] === '/') target = target[1] === '/' ? 'https:' + target : origin + target;
+      if (target.indexOf(origin + '/') !== 0) return null;
+      const query = m[5] ? (target.indexOf('?') < 0 ? m[5] : '&' + m[5].slice(1)) : '';
+      const answer = await nativeFetch(Object.assign({}, req, { url: target + query }));
+      return ok(answer) ? answer : null;
+    } catch (e) { return null; }
+  };
+
   const fetchWithFallbacks = async (req) => {
     const raw = await nativeFetch(req);
     return (await madaraChapterFallback(req, raw)) || (await madaraFirstPageFallback(req, raw))
-      || (await madaraSlashFallback(req, raw)) || (await madaraSearchFallback(req, raw)) || raw;
+      || (await madaraSlashFallback(req, raw)) || (await madaraTitleFallback(req, raw)) || (await madaraSearchFallback(req, raw)) || raw;
   };
 
   const b64ToBytes = (b64) => binaryToBytes(g.atob(b64 || ''));

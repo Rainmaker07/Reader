@@ -31,6 +31,7 @@ A review of the whole app for bugs and slow spots.
 - Search says when nothing was found.
 - Number filters turned "1" into "1.0" while typing; switching a simple filter off excluded instead of clearing it.
 - Covers missing right after launch for sources that need special headers.
+- Paperback "Madara" sources whose site answers 404 at the title address the extension builds (manhwa-raw.com): with "Use Post IDs" on, the chapter list and the chapters are found through the title's number instead. The request log shows where a redirect led.
 - Damaged archives, broken extension packages and impossible numbers from a source give an error instead of closing the app.
 - Several requests that hit the same site check share one check, and no check opens during a background refresh.
 

@@ -184,7 +184,10 @@ final class PaperbackRuntime: @unchecked Sendable {
                 if let body = req.body { request.httpBody = Data(body.utf8) }
                 if let b64 = req.bodyBase64 { request.httpBody = Data(base64Encoded: b64) }
                 let response = try await HTTP.send(request)
-                RequestLog.shared.add(self.sourceId, method: req.method, url: req.url, status: response.status,
+                // The log also shows where a redirect led: that is often what explains a missing page.
+                let final = response.url?.absoluteString ?? req.url
+                let shown = final == url.absoluteString || final == req.url ? req.url : "\(req.url) → \(final)"
+                RequestLog.shared.add(self.sourceId, method: req.method, url: shown, status: response.status,
                                       body: req.body, response: RequestLog.excerpt(response.data))
                 let object: [String: Any] = [
                     "status": response.status,
