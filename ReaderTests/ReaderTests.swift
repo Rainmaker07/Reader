@@ -317,3 +317,16 @@ final class RobustnessTests: XCTestCase {
         XCTAssertEqual(ImageLoader.decodeLimit(width: 800, height: 12_000, limit: 600), 600)
     }
 }
+
+final class CoverStoreTests: XCTestCase {
+    @MainActor
+    func testKeepsOneCoverPerTitle() {
+        let key = "test|\(UUID().uuidString)"
+        let record = CoverStore.Record(url: "https://example.com/a.jpg", digest: CoverStore.digest(Data([1])), image: Data([2, 3]))
+        XCTAssertNil(CoverStore.load(key))
+        CoverStore.save(record, for: key, sealing: nil)
+        XCTAssertEqual(CoverStore.load(key), record)
+        CoverStore.remove(key)
+        XCTAssertNil(CoverStore.load(key))
+    }
+}

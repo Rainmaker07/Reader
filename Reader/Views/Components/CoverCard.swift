@@ -7,11 +7,13 @@ struct CoverCard: View {
     var sourceId: String?
     var subtitle: String?
     var badge: Int = 0
+    /// Set for a library title, so its cover is kept on the device.
+    var saved: Manga?
 
     var body: some View {
         Color.clear
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
-            .overlay { RemoteImage(url: coverURL, sourceId: sourceId) }
+            .overlay { RemoteImage(url: coverURL, sourceId: sourceId, saved: saved) }
             .overlay(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)

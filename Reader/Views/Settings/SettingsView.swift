@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("reader.mode") private var readerMode: ReadingMode = .rightToLeft
     @AppStorage("reader.keepAwake") private var keepAwake = true
     @AppStorage("content.showAdult") private var showAdult = false
+    @AppStorage(ContentAccess.hideInLibraryKey) private var hideAdultInLibrary = false
     @AppStorage("search.openKeyboard") private var searchKeyboard = false
     @AppStorage("library.autoAddLocal") private var autoAddLocal = true
     @AppStorage("library.autoRefresh") private var autoRefresh = true
@@ -89,6 +90,7 @@ struct SettingsView: View {
             if !access.restricted {
                 Section {
                     Toggle("Show 18+ Extensions", isOn: $showAdult)
+                    Toggle("Hide 18+ Titles in Library", isOn: $hideAdultInLibrary)
                 } header: {
                     Text("Content")
                 }
@@ -101,6 +103,7 @@ struct SettingsView: View {
                         await SearchCache.shared.clear()
                         HTTP.session.configuration.urlCache?.removeAllCachedResponses()
                         try? FileManager.default.removeItem(at: LocalSource.coverCache)
+                        CoverStore.removeAll()
                         cacheCleared = true
                     }
                 }

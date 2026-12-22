@@ -12,6 +12,7 @@ struct LibraryView: View {
     @AppStorage("library.category") private var selectedCategory = ""
     @AppStorage("library.unreadOnly") private var unreadOnly = false
     @AppStorage("library.autoRefresh") private var autoRefresh = true
+    @AppStorage(ContentAccess.hideInLibraryKey) private var hideAdult = false
     @State private var query = ""
     @State private var importing = false
     @State private var message: String?
@@ -33,13 +34,21 @@ struct LibraryView: View {
         }
     }
 
-    /// Titles that may show right now (adult ones are hidden when the app was opened with the restricted passcode).
-    private var entries: [LibraryEntry] { access.restricted ? allEntries.filter { access.allows($0) } : allEntries }
+    /// Titles that may show right now: adult ones are hidden when the app was opened with the restricted passcode,
+    /// or when the setting says so.
+    private var entries: [LibraryEntry] {
+        access.restricted || hideAdult ? allEntries.filter { access.lists($0, hideAdult: hideAdult) } : allEntries
+    }
 
     /// Tags, without those that only hold hidden titles.
     private var categories: [LibraryCategory] {
-        guard access.restricted else { return allCategories }
-        return allCategories.filter { category in entries.contains { $0.categoryIds.contains(category.id) } }
+        guard access.restricted || hideAdult else { return allCategories }
+        let entries = entries
+        return allCategories.filter { category in
+            // Empty tags stay, unless this is the restricted profile.
+            entries.contains { $0.categoryIds.contains(category.id) }
+                || (!access.restricted && !allEntries.contains { $0.categoryIds.contains(category.id) })
+        }
     }
 
     private var activeCategory: LibraryCategory? { categories.first { $0.id == selectedCategory } }
@@ -64,7 +73,11 @@ struct LibraryView: View {
 
     var body: some View {
         ScrollView {
-            if entries.isEmpty {
+            if entries.isEmpty, !access.restricted, !allEntries.isEmpty {
+                ContentUnavailableView("Nothing to Show", systemImage: "eye.slash",
+                                       description: Text("Your titles are hidden by a setting under Settings › Content."))
+                    .padding(.top, 80)
+            } else if entries.isEmpty {
                 ContentUnavailableView {
                     Label("Your Library Is Empty", systemImage: "books.vertical")
                 } description: {
@@ -95,7 +108,7 @@ struct LibraryView: View {
                         ForEach(items) { entry in
                             NavigationLink(value: entry.manga) {
                                 CoverCard(title: entry.title, coverURL: entry.coverURLString.flatMap(URL.init(string:)),
-                                          sourceId: entry.sourceId, badge: entry.unreadCount)
+                                          sourceId: entry.sourceId, badge: entry.unreadCount, saved: entry.manga)
                             }
                             .buttonStyle(.plain)
                             .contextMenu { contextMenu(for: entry) }
@@ -202,6 +215,7 @@ struct LibraryView: View {
             Button("Mark All as Unread", systemImage: "circle") { markAll(entry, read: false) }
         }
         Button("Remove from Library", systemImage: "trash", role: .destructive) {
+            CoverStore.remove(entry.key)
             context.delete(entry)
         }
     }
@@ -274,6 +288,7 @@ struct LibraryView: View {
         }
         let present = Set(series.map(\.key))
         for entry in allEntries where entry.sourceId == LocalSource.sourceId && !present.contains(entry.key) {
+            CoverStore.remove(entry.key)
             context.delete(entry)
         }
     }

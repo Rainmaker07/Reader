@@ -56,6 +56,15 @@ final class ContentAccess {
         return !isAdult(sourceId: entry.sourceId, manga: entry.manga)
     }
 
+    /// The setting that keeps adult titles off the library screen even when everything is unlocked.
+    static let hideInLibraryKey = "library.hideAdult"
+
+    /// Whether the library screen lists this title.
+    func lists(_ entry: LibraryEntry, hideAdult: Bool) -> Bool {
+        guard restricted || hideAdult else { return true }
+        return !isAdult(sourceId: entry.sourceId, manga: entry.manga)
+    }
+
     func allows(_ record: ChapterProgress) -> Bool {
         guard restricted else { return true }
         return !isAdult(sourceId: record.sourceId, manga: record.manga)

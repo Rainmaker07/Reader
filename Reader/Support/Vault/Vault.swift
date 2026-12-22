@@ -475,6 +475,7 @@ final class Vault {
         }
         wipeCaches()
         ChapterCache.removeAll()
+        CoverStore.removeAll()
         Task { await DownloadManager.shared.reseal(encrypt: true) }
         return nil
     }
@@ -507,6 +508,7 @@ final class Vault {
         }
         await DownloadManager.shared.reseal(encrypt: false)
         ChapterCache.removeAll()
+        CoverStore.removeAll()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         pending?.cancel()

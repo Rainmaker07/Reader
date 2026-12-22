@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0]
+
+### Added
+- Library covers are kept on the device and show as soon as the library opens. Each one is compared with the site once per launch, in the background, and replaced if it changed.
+- Settings › Content › "Hide 18+ Titles in Library": keeps them off the library screen even when the app is fully unlocked.
+
 ## [0.5.1]
 
 ### Fixed

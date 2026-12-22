@@ -400,6 +400,7 @@ struct MangaDetailView: View {
 
     private func toggleLibrary() {
         if let entry = libraryEntry {
+            CoverStore.remove(entry.key)
             context.delete(entry)
         } else {
             let entry = LibraryEntry(manga: manga)
