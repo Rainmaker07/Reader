@@ -221,9 +221,10 @@ struct PasscodeSetupView: View {
     }
 
     private func clear() {
+        let typed = entry
         Task {
             try? await Task.sleep(for: .milliseconds(200))
-            entry = ""
+            if entry == typed { entry = "" }
         }
     }
 }

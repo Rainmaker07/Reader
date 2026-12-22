@@ -29,6 +29,7 @@ struct PasscodeKeypad: View {
                         if !entry.isEmpty { entry.removeLast() }
                     } label: {
                         Image(systemName: "delete.left").font(.title2).frame(width: 76, height: 76)
+                            .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
                     .opacity(entry.isEmpty ? 0.3 : 1)
@@ -41,7 +42,8 @@ struct PasscodeKeypad: View {
 
     private func key(_ digit: String) -> some View {
         Button {
-            guard entry.count < length else { return }
+            // A full row is only still showing because its clearing is a moment away: a tap now starts the next try.
+            if entry.count >= length { entry = "" }
             entry.append(digit)
             if entry.count == length { onComplete(entry) }
         } label: {
@@ -49,6 +51,8 @@ struct PasscodeKeypad: View {
                 .font(.system(size: 30, weight: .regular, design: .rounded))
                 .frame(width: 76, height: 76)
                 .glassEffect(.regular.interactive(), in: .circle)
+                // Without this only the digit itself takes the tap, though the whole circle reacts to the finger.
+                .contentShape(.circle)
         }
         .buttonStyle(.plain)
     }
@@ -99,7 +103,8 @@ struct LockView: View {
                         withAnimation(.default) { shake += 1 }
                         Task {
                             try? await Task.sleep(for: .milliseconds(250))
-                            entry = ""
+                            // Unless the next try has already been started.
+                            if entry == pin { entry = "" }
                         }
                     }
                 }

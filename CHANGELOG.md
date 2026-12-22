@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.1]
+
+### Fixed
+- Passcode keypad: taps sometimes didn't register even though the button lit up. Only the digit itself was tappable; now the whole circle is. A tap made just after a wrong code is no longer thrown away.
+
 ## [0.5.0]
 
 A review of the whole app for bugs and slow spots.
