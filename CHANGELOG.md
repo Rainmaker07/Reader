@@ -27,7 +27,7 @@ A review of the whole app for bugs and slow spots.
 - Refreshing repositories while one is unreachable emptied its extension list.
 - Uninstalling an extension now removes its settings, as the message says.
 - Importing a file that is already in the library folder deleted it. If the folder can't be read, local titles are no longer removed from the library.
-- Turning library encryption off could lose the last unsaved change, and a background refresh could overwrite newer reading progress. Locking now also empties the stored web images, and choosing "Both required" removes the Face ID copy of the 18+ key.
+- Turning library encryption off could lose the last unsaved change, and a background refresh could overwrite newer reading progress. Locking now also empties the stored web images, and choosing "Both required" removes the Face ID copy of the hidden-content key.
 - Downloads: running out of background time emptied the queue; it now continues when you return. Pages are tried three times.
 - Library updates: chapters read during an update came back as unread, a refresh without a connection counted as done, and an empty answer from a source reset the counts.
 - "Continue" goes to the next unread chapter instead of simply the next one. Removing history updates the unread counts.
@@ -36,27 +36,27 @@ A review of the whole app for bugs and slow spots.
 - Search says when nothing was found.
 - Number filters turned "1" into "1.0" while typing; switching a simple filter off excluded instead of clearing it.
 - Covers missing right after launch for sources that need special headers.
-- Paperback "Madara" sources whose site answers 404 at the title address the extension builds (manhwa-raw.com): with "Use Post IDs" on, the chapter list and the chapters are found through the title's number instead. The request log shows where a redirect led.
+- Paperback "Madara" sources whose site answers 404 at the title address the extension builds: with "Use Post IDs" on, the chapter list and the chapters are found through the title's number instead. The request log shows where a redirect led.
 - Damaged archives, broken extension packages and impossible numbers from a source give an error instead of closing the app.
 - Several requests that hit the same site check share one check, and no check opens during a background refresh.
 
 ## [0.4.6]
 
 ### Fixed
-- Sites that only give real answers to clients that run JavaScript (manhwa-raw.com sets a `mpo_jsok` cookie from a script in its pages, and until then answers with odd 404, 410 and 403 pages). When a page carries such a script and the cookie is missing, Reader opens the page once in a hidden web view so the script runs, keeps the cookie it sets, and sends the request again.
+- Sites that only give real answers to clients that run JavaScript (they set a cookie from a script in their pages, and until then answer with odd 404, 410 and 403 pages). When a page carries such a script and the cookie is missing, Reader opens the page once in a hidden web view so the script runs, keeps the cookie it sets, and sends the request again.
 - Covers and pages that answered 403 because the image server wanted to know which site asked: Reader now retries with a Referer for the site. A plain "Forbidden" for an image no longer opens the Cloudflare check window.
-- Titles whose address 404s without a closing slash (the chapter list of "Heart-Pounding S-Matching" on manhwa-raw.com): Reader retries with the slash.
+- Titles whose address 404s without a closing slash: Reader retries with the slash.
 
 ## [0.4.5]
 
 ### Fixed
-- WordPress "Madara" sources whose first listing page only works without `/page/1/` (it answers 404, so the list came up empty, e.g. manhwa-raw.com): Reader now retries the plain address.
+- WordPress "Madara" sources whose first listing page only works without `/page/1/` (it answers 404, so the list came up empty): Reader now retries the plain address.
 - Madara sources that closed the old `?s=…&post_type=wp-manga` search (HTTP 410 "Content removed") and search at `/search/<code>/<text>/` instead: Reader reads the code from the site's home page (or its own scripts) and searches there.
 
 ## [0.4.4]
 
 ### Fixed
-- Cloudflare sites that accept the check in the web view but still refuse the app afterwards (manhwa-raw.com). When a request is still blocked right after the check was passed, Reader now makes that site's requests from inside a web page of the site itself, the same way a browser does, instead of through the plain network layer. If that doesn't help either, it goes back to the old way.
+- Cloudflare sites that accept the check in the web view but still refuse the app afterwards. When a request is still blocked right after the check was passed, Reader now makes that site's requests from inside a web page of the site itself, the same way a browser does, instead of through the plain network layer. If that doesn't help either, it goes back to the old way.
 
 ## [0.4.3]
 
@@ -71,7 +71,7 @@ A review of the whole app for bugs and slow spots.
 - Request Log: copy a single request. Swipe an entry left, or press and hold it, to copy that request (or just its address).
 
 ### Fixed
-- Sites behind a Cloudflare check that kept answering 403 even after the check was passed (for example manhwa-raw.com). Reader now takes its User-Agent from Safari's web engine itself instead of building one by hand, so the check, the cookie it grants and the later requests all match what Cloudflare expects. Requests also send a language header, and page requests to checked sites send an Accept header like a browser. If a site still blocks you after this update, clear its cookies (Settings › Network) and open it once more.
+- Sites behind a Cloudflare check that kept answering 403 even after the check was passed. Reader now takes its User-Agent from Safari's web engine itself instead of building one by hand, so the check, the cookie it grants and the later requests all match what Cloudflare expects. Requests also send a language header, and page requests to checked sites send an Accept header like a browser. If a site still blocks you after this update, clear its cookies (Settings › Network) and open it once more.
 
 ## [0.4.1]
 
@@ -83,7 +83,7 @@ A review of the whole app for bugs and slow spots.
 ## [0.4.0]
 
 ### Added
-- Library encryption (Settings, App Lock, Library Encryption). Turning it on moves your library, reading progress and shelves out of the database into sealed files that are opened in memory only while the app is unlocked. Downloaded pages and saved chapter lists are sealed as well. Everyday titles use a key that background refresh can still read, so new-chapter checks keep working while locked. 18+ titles use a second key that only your main passcode (or Face ID) releases, so the restricted passcode can never open them. The old database is removed the next time the app starts, after the sealed copy has been checked. Cover and search caches are cleared every time the app locks.
+- Library encryption (Settings, App Lock, Library Encryption). Turning it on moves your library, reading progress and shelves out of the database into sealed files that are opened in memory only while the app is unlocked. Downloaded pages and saved chapter lists are sealed as well. Everyday titles use a key that background refresh can still read, so new-chapter checks keep working while locked. Hidden titles use a second key that only your main passcode (or Face ID) releases, so the restricted passcode can never open them. The old database is removed the next time the app starts, after the sealed copy has been checked. Cover and search caches are cleared every time the app locks.
 - Password-protected backups. Back Up Library asks for an optional password and encrypts the file with it; restoring asks for the password. With library encryption on, a backup needs a password.
 - Downloads and covers now use stronger iOS file protection ("complete unless open").
 - Export-compliance flag and a privacy manifest, ready for TestFlight.
@@ -92,7 +92,7 @@ A review of the whole app for bugs and slow spots.
 
 ### Added
 - Telemetry flags for sources. Reader watches where each extension sends requests while you use it, and the web addresses in its code, and tags sources that send data to servers other than their own site: "Telemetry" (an analytics or telemetry address), "Sends data" (POST or similar to another site) or "Possible telemetry" (an address in the code, not seen used). The tag shows in Browse and Extensions, and each source's settings have a Privacy section listing the hosts. Only host names and request paths are kept, on your device.
-- A second, restricted passcode (Settings, App Lock). It opens Reader with 18+ content hidden: adult extensions and titles are removed from Browse, search, the library, tags, history, downloads and the extension list, and the settings that could undo this (App Lock, backup, the 18+ switch) are hidden. The main passcode and Face ID open everything, unless "Both required" is on, where the passcode you type decides. The restricted passcode must differ from the main one and have the same length.
+- A second, restricted passcode (Settings, App Lock). It opens Reader with restricted content hidden: restricted extensions and titles are removed from Browse, search, the library, tags, history, downloads and the extension list, and the settings that could undo this (App Lock, backup, the content switch) are hidden. The main passcode and Face ID open everything, unless "Both required" is on, where the passcode you type decides. The restricted passcode must differ from the main one and have the same length.
 
 ## [0.2.0]
 
@@ -102,7 +102,7 @@ A review of the whole app for bugs and slow spots.
 ## [0.1.12]
 
 ### Fixed
-- WordPress "Madara" sources whose site has closed the old `admin-ajax.php` chapter list (it answers HTTP 400 with `0`, e.g. ManhwaClub) now load chapters: the app looks up the manga's page and reads its `ajax/chapters/` list instead, or the chapters in the page itself.
+- WordPress "Madara" sources whose site has closed the old `admin-ajax.php` chapter list (it answers HTTP 400 with `0`) now load chapters: the app looks up the manga's page and reads its `ajax/chapters/` list instead, or the chapters in the page itself.
 
 ## [0.1.11]
 
