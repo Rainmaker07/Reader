@@ -228,7 +228,7 @@ final class AidokuRuntime: @unchecked Sendable {
             return ret(-1)
         case ("std", "read_string"):
             if case .string(let s)? = value(a[0].i32), a[2].i32 >= 0, Int(a[2].i32) <= s.utf8.count {
-                engine.write(Array(s.utf8.prefix(Int(a[2].i32))), to: a[1].i32)
+                engine.write(s.utf8.prefix(Int(a[2].i32)), to: a[1].i32)
             }
             return []
         case ("std", "read_int"): return [.i64(value(a[0].i32)?.int ?? 0)]
@@ -254,6 +254,7 @@ final class AidokuRuntime: @unchecked Sendable {
             return []
         case ("std", "object_remove"):
             if case .object(var o)? = value(a[0].i32) {
+                values[a[0].i32] = .null
                 o[str(1, 2)] = nil
                 values[a[0].i32] = .object(o)
             }
@@ -284,6 +285,7 @@ final class AidokuRuntime: @unchecked Sendable {
             return []
         case ("std", "array_remove"):
             if case .array(var arr)? = value(a[0].i32), a[1].int >= 0, a[1].int < arr.count {
+                values[a[0].i32] = .null
                 arr.remove(at: a[1].int)
                 values[a[0].i32] = .array(arr)
             }
@@ -308,6 +310,8 @@ final class AidokuRuntime: @unchecked Sendable {
         case ("net", "send"):
             if case .request(let r)? = value(a[0].i32) {
                 r.bytesRead = 0
+                // A second try that fails must not be answered with the first one's page.
+                r.response = nil
                 perform(r)
             }
             return []
@@ -326,7 +330,7 @@ final class AidokuRuntime: @unchecked Sendable {
                 let size = Int(a[2].i32)
                 if size > 0, r.bytesRead + size <= data.count {
                     let start = data.startIndex + r.bytesRead
-                    engine.write(Array(data[start..<start + size]), to: a[1].i32)
+                    engine.write(data[start..<start + size], to: a[1].i32)
                     r.bytesRead += size
                 }
             }

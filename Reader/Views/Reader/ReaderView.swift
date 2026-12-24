@@ -368,7 +368,7 @@ struct ReaderView: View {
 
     private func prefetch(from index: Int) {
         guard index < pages.count else { return }
-        let upcoming = Array(pages.dropFirst(index))
+        let upcoming = Array(pages[index...].prefix(10))
         let headers = headers
         Task { await ImageLoader.shared.prefetch(upcoming, headers: headers) }
     }

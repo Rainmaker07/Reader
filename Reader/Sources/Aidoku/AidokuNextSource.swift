@@ -99,8 +99,6 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
         guard runtime.exports.contains("get_home") else { return nil }
         let mapping = AidokuNext.HomeMapping(manga: { [self] in map($0) }, chapter: { Self.mapChapter($0) })
         let (final, partials) = try await runtime.run { rt -> (Data, [Data]) in
-            rt.partials = []
-            defer { rt.partials = [] }
             let data = try rt.callForResult("get_home", [])
             return (data, rt.partials)
         }
@@ -159,7 +157,16 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
     // MARK: Details & chapters
 
     func mangaDetails(_ manga: Manga) async throws -> Manga {
-        let updated = try await update(manga, details: true, chapters: false)
+        merge(try await update(manga, details: true, chapters: false), into: manga)
+    }
+
+    /// The source runs one call at a time, so asking twice would load the title's page twice, one after the other.
+    func detailsAndChapters(for manga: Manga) async throws -> (details: Manga, chapters: [Chapter])? {
+        let updated = try await update(manga, details: true, chapters: true)
+        return (merge(updated, into: manga), (updated.chapters ?? []).map(Self.mapChapter))
+    }
+
+    private func merge(_ updated: AidokuNext.Manga, into manga: Manga) -> Manga {
         var merged = manga.merged(with: map(updated))
         merged.id = manga.id
         return merged
@@ -225,7 +232,7 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
                     return .text(text)
                 case .image(let rid):
                     defer { rt.destroy(rid) }
-                    return rt.image(rid).flatMap(AidokuNextRuntime.png).map { .data($0) }
+                    return rt.image(rid).flatMap(AidokuNextRuntime.pageData).map { .data($0) }
                 case .zip(let url, let path):
                     return URL(string: url).map { .remoteArchiveEntry($0, entry: path) }
                 }
@@ -297,7 +304,7 @@ final class AidokuNextSource: MangaSource, @unchecked Sendable {
             defer { if outputRid != imageRid { rt.destroy(outputRid) } }
             return rt.image(outputRid)
         }
-        return processed.flatMap(AidokuNextRuntime.png) ?? response.data
+        return processed.flatMap(AidokuNextRuntime.pageData) ?? response.data
     }
 
     private static func imageRequest(_ rt: AidokuNextRuntime, url: URL, context: [String: String]?) throws -> Int32? {

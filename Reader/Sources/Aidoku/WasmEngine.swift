@@ -121,17 +121,22 @@ final class WasmEngine {
         return (try? memory.withUnsafeMutableBufferPointer(offset: UInt(pointer), count: Int(length)) { Array($0) }) ?? []
     }
 
+    /// Sources pass text with nearly every call, so it is read in place instead of through a copy.
     func readString(_ pointer: Int32, _ length: Int32) -> String {
-        String(decoding: read(pointer, length), as: UTF8.self)
+        guard let memory, length > 0, pointer >= 0 else { return "" }
+        return (try? memory.withUnsafeMutableBufferPointer(offset: UInt(pointer), count: Int(length)) {
+            String(decoding: $0, as: UTF8.self)
+        }) ?? ""
     }
 
     func readInt32(_ pointer: Int32) -> Int32 {
-        let b = read(pointer, 4)
-        guard b.count == 4 else { return 0 }
-        return Int32(bitPattern: UInt32(b[0]) | UInt32(b[1]) << 8 | UInt32(b[2]) << 16 | UInt32(b[3]) << 24)
+        guard let memory, pointer >= 0 else { return 0 }
+        return (try? memory.withUnsafeMutableBufferPointer(offset: UInt(pointer), count: 4) {
+            Int32(littleEndian: $0.loadUnaligned(as: Int32.self))
+        }) ?? 0
     }
 
-    func write(_ bytes: [UInt8], to pointer: Int32) {
+    func write(_ bytes: some Collection<UInt8>, to pointer: Int32) {
         guard let memory, !bytes.isEmpty, pointer >= 0 else { return }
         _ = try? memory.withUnsafeMutableBufferPointer(offset: UInt(pointer), count: bytes.count) { buffer in
             buffer.copyBytes(from: bytes)

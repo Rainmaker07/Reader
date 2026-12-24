@@ -122,10 +122,11 @@ enum HTTP {
     }
 
     /// `https://example.com/` for `https://cdn.example.com/a.jpg`: the site an image belongs to.
-    private static func refererRoot(for url: URL?) -> String? {
-        guard let url, let scheme = url.scheme, let host = url.host() else { return nil }
+    static func refererRoot(for url: URL?) -> String? {
+        guard let url, let scheme = url.scheme, let host = url.host()?.lowercased() else { return nil }
         var labels = host.split(separator: ".").map(String.init)
-        if labels.count > 2 { labels.removeFirst() }
+        // "example.co.uk" is already the site itself.
+        if labels.count > 2, host != TelemetryRules.registrable(host) { labels.removeFirst() }
         return "\(scheme)://\(labels.joined(separator: "."))/"
     }
 
@@ -153,7 +154,8 @@ enum HTTP {
             return response
         }
         var request = request
-        if let url = request.url, let clearance = Cloudflare.clearance(for: url) {
+        let clearance = request.url.flatMap { Cloudflare.clearance(for: $0) }
+        if let clearance {
             // A clearance only counts with the User-Agent that earned it, so it wins over a source's own.
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             // URLSession doesn't add stored cookies when a source sets its own Cookie header.
@@ -167,8 +169,7 @@ enum HTTP {
         if request.value(forHTTPHeaderField: "Accept-Language") == nil {
             request.setValue(Locale.preferredLanguages.prefix(3).joined(separator: ", "), forHTTPHeaderField: "Accept-Language")
         }
-        if request.value(forHTTPHeaderField: "Accept") == nil, request.httpMethod ?? "GET" == "GET",
-           let url = request.url, Cloudflare.clearance(for: url) != nil {
+        if request.value(forHTTPHeaderField: "Accept") == nil, request.httpMethod ?? "GET" == "GET", clearance != nil {
             request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         }
         let (data, response) = try await session.data(for: request)

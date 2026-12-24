@@ -41,7 +41,9 @@ struct CoverCard: View {
                         .font(.caption2.weight(.bold).monospacedDigit())
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .glassEffect(.regular.tint(.accentColor), in: .capsule)
+                        .foregroundStyle(.white)
+                        // Solid rather than glass: a glass badge on every cover is what makes a full grid scroll unevenly.
+                        .background(Color.accentColor.gradient, in: .capsule)
                         .padding(6)
                 }
             }
@@ -50,7 +52,12 @@ struct CoverCard: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(.white.opacity(0.08), lineWidth: 1)
             }
-            .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
+            // Cast by a plain shape, which is far cheaper to draw than the shadow of the whole card.
+            .background {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(.systemBackground))
+                    .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
+            }
             .contentShape(.rect(cornerRadius: 14))
     }
 }

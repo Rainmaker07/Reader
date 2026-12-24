@@ -188,19 +188,21 @@ struct MangaDetailView: View {
     private var downloadMenu: some View {
         let downloads = DownloadManager.shared
         // Chapters are listed newest first, so the oldest unread chapters are at the end.
-        let oldestUnread = Array(unreadChapters.reversed())
+        func download(next count: Int) {
+            downloads.download(Array(unreadChapters.reversed().prefix(count)), of: manga)
+        }
         return Menu {
             Button("Next Chapter", systemImage: "arrow.down.circle") {
-                downloads.download(Array(oldestUnread.prefix(1)), of: manga)
+                download(next: 1)
             }
             Button("Next 5 Chapters", systemImage: "arrow.down.circle") {
-                downloads.download(Array(oldestUnread.prefix(5)), of: manga)
+                download(next: 5)
             }
             Button("Next 10 Chapters", systemImage: "arrow.down.circle") {
-                downloads.download(Array(oldestUnread.prefix(10)), of: manga)
+                download(next: 10)
             }
             Button("All Unread", systemImage: "arrow.down.circle.fill") {
-                downloads.download(oldestUnread, of: manga)
+                download(next: .max)
             }
             Button("All Chapters", systemImage: "arrow.down.to.line") {
                 downloads.download(Array(chapters.reversed()), of: manga)
@@ -330,10 +332,9 @@ struct MangaDetailView: View {
                     }
                 }
             }
-            if let index = chapters.firstIndex(of: chapter) {
-                Button("Mark Previous as Read", systemImage: "checkmark.circle.badge.questionmark") {
-                    setRead(true, chapters: Array(chapters[index...]))
-                }
+            Button("Mark Previous as Read", systemImage: "checkmark.circle.badge.questionmark") {
+                guard let index = chapters.firstIndex(where: { $0.id == chapter.id }) else { return }
+                setRead(true, chapters: Array(chapters[index...]))
             }
         }
     }
@@ -342,7 +343,14 @@ struct MangaDetailView: View {
 
     private func load() async {
         // The list from last time shows straight away while a fresh one loads.
-        if chapters.isEmpty, let saved = ChapterCache.load(for: manga.key) { chapters = saved }
+        let key = manga.key
+        if chapters.isEmpty,
+           let saved = await Task.detached(priority: .userInitiated, operation: { ChapterCache.load(for: key) }).value,
+           chapters.isEmpty {
+            chapters = Self.unique(saved)
+        }
+        // History keeps titles without their description.
+        if manga.summary == nil, let summary = libraryEntry?.manga.summary { manga.summary = summary }
         loading = true
         error = nil
         guard let source = await manager.loadedSource(id: manga.sourceId) else {
@@ -351,44 +359,76 @@ struct MangaDetailView: View {
             loading = false
             return
         }
-        let key = manga.key
-        async let detailsTask = source.mangaDetails(manga)
-        async let chaptersTask = source.chapters(for: manga)
         do {
-            let details = try await detailsTask
-            guard !Task.isCancelled else { return }
-            if details != manga { manga = details }
-            libraryEntry?.update(with: details)
+            if let both = try await source.detailsAndChapters(for: manga) {
+                guard !Task.isCancelled else { return }
+                show(both.details)
+                show(both.chapters)
+                loading = false
+                return
+            }
         } catch {
             guard !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            showOffline(reason: error.localizedDescription)
+            loading = false
+            return
         }
+        // Each shows as soon as it is there; the chapters don't wait for the description.
+        async let details: Void = loadDetails(from: source)
+        async let list: Void = loadChapters(from: source)
+        _ = await (details, list)
+        if !Task.isCancelled { loading = false }
+    }
+
+    private func loadDetails(from source: any MangaSource) async {
+        // Without them the title still shows as the list had it; trouble with the site is reported by the chapters.
+        guard let details = try? await source.mangaDetails(manga), !Task.isCancelled else { return }
+        show(details)
+    }
+
+    private func loadChapters(from source: any MangaSource) async {
         do {
-            let fresh = try await chaptersTask
+            let fresh = try await source.chapters(for: manga)
             guard !Task.isCancelled else { return }
-            if fresh != chapters { chapters = fresh }
-            offline = false
-            error = nil
-            loaded = true
-            Task.detached(priority: .utility) { ChapterCache.save(fresh, for: key) }
-            if let entry = libraryEntry {
-                let readIds = Set(progress.filter(\.completed).map(\.chapterId))
-                entry.unreadCount = fresh.filter { !readIds.contains($0.id) }.count
-                entry.lastChapterCount = fresh.count
-            }
+            show(fresh)
         } catch {
             // Left before the answer came: that isn't the same as being offline.
             guard !Task.isCancelled else { return }
             showOffline(reason: error.localizedDescription)
         }
-        loading = false
+    }
+
+    private func show(_ details: Manga) {
+        if details != manga { manga = details }
+        libraryEntry?.update(with: details)
+    }
+
+    private func show(_ list: [Chapter]) {
+        let fresh = Self.unique(list), key = manga.key
+        if fresh != chapters { chapters = fresh }
+        offline = false
+        error = nil
+        loaded = true
+        Task.detached(priority: .utility) { ChapterCache.save(fresh, for: key) }
+        guard let entry = libraryEntry else { return }
+        let unread = LibraryUpdater.unread(fresh, read: readIds)
+        if entry.unreadCount != unread { entry.unreadCount = unread }
+        if entry.lastChapterCount != fresh.count { entry.lastChapterCount = fresh.count }
+    }
+
+    private var readIds: Set<String> { Set(progress.filter(\.completed).map(\.chapterId)) }
+
+    /// Some sources list a chapter twice, which a list can't show (and which would count twice as unread).
+    private static func unique(_ list: [Chapter]) -> [Chapter] {
+        var seen = Set<String>()
+        return list.filter { seen.insert($0.id).inserted }
     }
 
     /// Shows the last known chapter list, plus anything downloaded, when the source can't be reached.
     private func showOffline(reason: String) {
         var known = ChapterCache.load(for: manga.key) ?? []
         let downloaded = DownloadManager.shared.downloads(for: manga.key).compactMap(\.chapter)
-        for chapter in downloaded where !known.contains(where: { $0.id == chapter.id }) { known.append(chapter) }
+        known = Self.unique(known + downloaded)
         if known.isEmpty {
             error = reason
         } else {
@@ -404,8 +444,7 @@ struct MangaDetailView: View {
             context.delete(entry)
         } else {
             let entry = LibraryEntry(manga: manga)
-            let readIds = Set(progress.filter(\.completed).map(\.chapterId))
-            entry.unreadCount = chapters.filter { !readIds.contains($0.id) }.count
+            entry.unreadCount = LibraryUpdater.unread(chapters, read: readIds)
             entry.lastChapterCount = chapters.count
             context.insert(entry)
             let hasTags = ((try? context.fetchCount(FetchDescriptor<LibraryCategory>())) ?? 0) > 0
@@ -415,8 +454,10 @@ struct MangaDetailView: View {
 
     private func setRead(_ read: Bool, chapters targets: [Chapter]) {
         let map = progressByChapter
-        let mangaData = try? JSONEncoder().encode(manga)
+        let mangaData = ChapterProgress.encoded(manga)
         for chapter in targets {
+            // A chapter without a record is unread already.
+            if !read, map[chapter.id] == nil { continue }
             let record = map[chapter.id] ?? {
                 let p = ChapterProgress(manga: manga, chapter: chapter, mangaData: mangaData)
                 context.insert(p)
@@ -426,9 +467,8 @@ struct MangaDetailView: View {
             if !read { record.page = 0 }
         }
         if let entry = libraryEntry {
-            let readIds = Set(progress.filter(\.completed).map(\.chapterId)).union(read ? targets.map(\.id) : [])
-                .subtracting(read ? [] : targets.map(\.id))
-            entry.unreadCount = chapters.filter { !readIds.contains($0.id) }.count
+            let changed = targets.map(\.id)
+            entry.unreadCount = LibraryUpdater.unread(chapters, read: read ? readIds.union(changed) : readIds.subtracting(changed))
         }
     }
 }

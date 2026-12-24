@@ -14,7 +14,7 @@ actor ImageLoader {
         c.totalCostLimit = 256 << 20
         return c
     }()
-    private var archives: [URL: ZipArchive] = [:]
+    private var archives: [URL: (changed: Date?, archive: ZipArchive)] = [:]
     private var inFlight: [String: Task<UIImage, Error>] = [:]
     private var inFlightData: [String: Task<Data, Error>] = [:]
     private var archiveDownloads: [URL: Task<URL, Error>] = [:]
@@ -62,14 +62,15 @@ actor ImageLoader {
     func prefetch(_ pages: [Page], headers: [String: String], decodeAhead: Int = 3) {
         prefetchTask?.cancel()
         let low = ProcessInfo.processInfo.isLowPowerModeEnabled
-        let list = pages.filter(Self.isRemote).prefix(low ? 4 : 10)
-        guard !list.isEmpty else { return }
+        let list = pages.prefix(low ? 4 : 10)
         let concurrency = low ? 1 : 3
         let decode = low ? 1 : decodeAhead
+        // Pages on the device only need decoding; there is nothing to download further ahead.
+        guard list.enumerated().contains(where: { $0 < decode || Self.isRemote($1) }) else { return }
         prefetchTask = Task(priority: .utility) {
             await withTaskGroup(of: Void.self) { group in
                 var running = 0
-                for (index, page) in list.enumerated() {
+                for (index, page) in list.enumerated() where index < decode || Self.isRemote(page) {
                     if Task.isCancelled { break }
                     if running >= concurrency { await group.next(); running -= 1 }
                     group.addTask {
@@ -99,6 +100,7 @@ actor ImageLoader {
     func cancelPrefetch() {
         prefetchTask?.cancel()
         warmTask?.cancel()
+        PDFPages.close()
         prefetchTask = nil
         warmTask = nil
     }
@@ -219,11 +221,14 @@ actor ImageLoader {
     }
 
     private func archive(at url: URL) throws -> ZipArchive {
-        if let a = archives[url] { return a }
-        let a = try ZipArchive(url: url)
+        // A file that was replaced since (in the Files app, for example) is opened again.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))
+        let changed = attributes?[.modificationDate] as? Date
+        if let known = archives[url], known.changed == changed { return known.archive }
+        let archive = try ZipArchive(url: url)
         if archives.count > 4 { archives.removeAll() }
-        archives[url] = a
-        return a
+        archives[url] = (changed, archive)
+        return archive
     }
 
     static func cacheKey(_ page: Page) -> String {
@@ -232,7 +237,7 @@ actor ImageLoader {
         case .archiveEntry(let a, let e): "\(a.path)#\(e)"
         case .file(let url): url.path
         case .pdf(let url, let index): "\(url.path)#pdf\(index)"
-        case .data(let data): "data-\(data.hashValue)"
+        case .data(let data): "data-\(data.count)-\(data.sampledHash)"
         case .text(let text): "text-\(text.hashValue)"
         case .sourceImage(let url, let sourceId, _): "\(sourceId)#\(url.absoluteString)"
         case .remoteArchiveEntry(let url, let entry): "\(url.absoluteString)#\(entry)"
@@ -251,12 +256,7 @@ actor ImageLoader {
             guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
             return try decode(try archive.extract(entry), maxDimension: maxDimension)
         case .pdf(let url, let index):
-            guard let doc = PDFDocument(url: url), let pdfPage = doc.page(at: index) else { throw SourceError("Could not open PDF page") }
-            let bounds = pdfPage.bounds(for: .mediaBox)
-            guard bounds.width > 0, bounds.height > 0 else { throw SourceError("Empty PDF page") }
-            let scale = min(decodeLimit(width: bounds.width * 4, height: bounds.height * 4, limit: maxDimension) / max(bounds.width, bounds.height), 4)
-            let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-            return pdfPage.thumbnail(of: size, for: .mediaBox)
+            return try PDFPages.render(url, index: index, maxDimension: maxDimension)
         case .text(let text):
             return renderText(text)
         case .remote, .sourceImage, .remoteArchiveEntry:
@@ -308,11 +308,35 @@ actor ImageLoader {
         }
     }
 
+    /// Draws PDF pages, keeping the document being read open: opening it again for every page is slow for long books.
+    private enum PDFPages {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var open: (url: URL, document: PDFDocument)?
+
+        static func render(_ url: URL, index: Int, maxDimension: CGFloat) throws -> UIImage {
+            // PDFKit documents can't be used from two threads at once.
+            try lock.withLock {
+                if open?.url != url { open = PDFDocument(url: url).map { (url, $0) } }
+                guard let page = open?.document.page(at: index) else { throw SourceError("Could not open PDF page") }
+                var size = page.bounds(for: .cropBox).size
+                if page.rotation % 180 != 0 { size = CGSize(width: size.height, height: size.width) }
+                guard size.width > 0, size.height > 0 else { throw SourceError("Empty PDF page") }
+                let limit = ImageLoader.decodeLimit(width: size.width * 4, height: size.height * 4, limit: maxDimension)
+                let scale = min(limit / max(size.width, size.height), 4)
+                return page.thumbnail(of: CGSize(width: size.width * scale, height: size.height * scale), for: .cropBox)
+            }
+        }
+
+        static func close() { lock.withLock { open = nil } }
+    }
+
     /// Empties every image cache: decoded pages, downloaded bytes, covers and fetched archives.
     func clearMemory() {
         cache.removeAllObjects()
         Self.dataCache.removeAllObjects()
         ThumbnailCache.clear()
+        CoverStore.forgetPictures()
+        PDFPages.close()
         archives.removeAll()
         try? FileManager.default.removeItem(at: Self.archiveFolder)
         // Copies left behind by versions before 0.5.0, which never found them again.

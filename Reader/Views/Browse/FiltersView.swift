@@ -226,8 +226,9 @@ private struct MultiFilterList: View {
                     } else {
                         included.append(value)
                     }
-                    selection.set(filter.id, .multi(included: included, excluded: excluded))
-                    if included.isEmpty && excluded.isEmpty { selection.values[filter.id] = nil }
+                    // Nothing chosen is a choice too when the filter starts with something chosen.
+                    let untouched = included.isEmpty && excluded.isEmpty && defaults.0.isEmpty && defaults.1.isEmpty
+                    selection.values[filter.id] = untouched ? nil : .multi(included: included, excluded: excluded)
                 } label: {
                     HStack {
                         Text(name).foregroundStyle(.primary)

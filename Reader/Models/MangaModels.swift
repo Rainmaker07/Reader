@@ -51,7 +51,7 @@ enum PublishingStatus: String, Codable, Sendable {
         let t = (text ?? "").lowercased()
         if t.contains("ongoing") || t.contains("publishing") || t.contains("releasing") { self = .ongoing }
         else if t.contains("complete") || t.contains("finished") || t.contains("ended") { self = .completed }
-        else if t.contains("cancel") || t.contains("dropped") { self = .cancelled }
+        else if t.contains("cancel") || t.contains("dropped") || t.contains("discontinued") || t.contains("abandoned") { self = .cancelled }
         else if t.contains("hiatus") || t.contains("pause") { self = .hiatus }
         else { self = .unknown }
     }
@@ -151,14 +151,22 @@ enum MangaCoder {
         init(_ manga: Manga) { self.manga = manga }
     }
 
-    nonisolated(unsafe) private static let cache: NSCache<NSData, Box> = {
-        let c = NSCache<NSData, Box>()
+    /// `NSData` only hashes its first bytes, which are the same for most titles of one source.
+    private final class Key: NSObject {
+        let data: Data
+        init(_ data: Data) { self.data = data }
+        override var hash: Int { data.sampledHash }
+        override func isEqual(_ object: Any?) -> Bool { (object as? Key)?.data == data }
+    }
+
+    nonisolated(unsafe) private static let cache: NSCache<Key, Box> = {
+        let c = NSCache<Key, Box>()
         c.countLimit = 2000
         return c
     }()
 
     static func decode(_ data: Data) -> Manga? {
-        let key = data as NSData
+        let key = Key(data)
         if let hit = cache.object(forKey: key) { return hit.manga }
         guard let manga = try? JSONDecoder().decode(Manga.self, from: data) else { return nil }
         cache.setObject(Box(manga), forKey: key)
@@ -166,4 +174,21 @@ enum MangaCoder {
     }
 
     static func clear() { cache.removeAllObjects() }
+}
+
+extension Data {
+    /// A quick hash of the length and of pieces from the start, middle and end.
+    var sampledHash: Int {
+        var hasher = Hasher()
+        hasher.combine(count)
+        let piece = 256
+        if count <= piece * 3 {
+            withUnsafeBytes { hasher.combine(bytes: $0) }
+        } else {
+            for start in [0, count / 2, count - piece] {
+                withUnsafeBytes { hasher.combine(bytes: UnsafeRawBufferPointer(rebasing: $0[start..<start + piece])) }
+            }
+        }
+        return hasher.finalize()
+    }
 }

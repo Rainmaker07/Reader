@@ -119,6 +119,8 @@ final class AidokuNextRuntime: @unchecked Sendable {
     func run<T>(_ body: @escaping (AidokuNextRuntime) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
+                // Only the home page reads these; other calls may send them too.
+                defer { self.partials = [] }
                 do { continuation.resume(returning: try body(self)) } catch { continuation.resume(throwing: error) }
             }
         }
@@ -235,7 +237,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
             guard case .buffer(let d)? = value(a[0].i32) else { return ret(-1) }
             let len = Int(a[2].i32)
             guard len >= 0, len <= d.count else { return ret(-2) }
-            engine.write(Array(d.prefix(len)), to: a[1].i32)
+            engine.write(d.prefix(len), to: a[1].i32)
             return ret(0)
         case ("std", "current_date"):
             return [.f64(Date().timeIntervalSince1970)]
@@ -315,7 +317,7 @@ final class AidokuNextRuntime: @unchecked Sendable {
             guard let data = r.response?.data else { return ret(-8) }
             let size = Int(a[2].i32)
             guard size >= 0, size <= data.count else { return ret(-6) }
-            engine.write(Array(data.prefix(size)), to: a[1].i32)
+            engine.write(data.prefix(size), to: a[1].i32)
             return ret(0)
         case ("net", "get_image"):
             guard let r = request(a[0].i32) else { return ret(-1) }
@@ -624,13 +626,20 @@ final class AidokuNextRuntime: @unchecked Sendable {
 
     static func cgImage(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return UIImage(data: data)?.cgImage }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil) ?? UIImage(data: data)?.cgImage
+        // Decoded here and now, not on first use inside the source's own (one at a time) queue.
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        return CGImageSourceCreateImageAtIndex(source, 0, options) ?? UIImage(data: data)?.cgImage
     }
 
-    static func png(_ image: CGImage) -> Data? {
+    /// A finished page as a file. JPEG takes a fraction of PNG's time and space, and a scan has nothing to lose.
+    static func pageData(_ image: CGImage) -> Data? { encode(image, as: .jpeg, quality: 0.95) ?? png(image) }
+
+    static func png(_ image: CGImage) -> Data? { encode(image, as: .png) }
+
+    private static func encode(_ image: CGImage, as type: UTType, quality: Double = 1) -> Data? {
         let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(dest, image, nil)
+        guard let dest = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return data as Data
     }

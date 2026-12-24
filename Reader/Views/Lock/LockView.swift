@@ -63,6 +63,7 @@ struct LockView: View {
     let lock: AppLock
     @State private var entry = ""
     @State private var shake = 0
+    @State private var lockedOut = false
 
     var body: some View {
         ZStack {
@@ -98,7 +99,7 @@ struct LockView: View {
             }
 
             if lock.showsKeypad {
-                PasscodeKeypad(length: lock.passcodeLength, entry: $entry, disabled: lock.lockoutRemaining > 0) { pin in
+                PasscodeKeypad(length: lock.passcodeLength, entry: $entry, disabled: lockedOut) { pin in
                     if !lock.submit(pin) {
                         withAnimation(.default) { shake += 1 }
                         Task {
@@ -109,6 +110,14 @@ struct LockView: View {
                     }
                 }
                 .modifier(Shake(amount: 10, shakes: CGFloat(shake)))
+                // Runs when the keypad appears and after every wrong code, and gives the keypad back when the wait is over.
+                .task(id: shake) {
+                    while lock.lockoutRemaining > 0, !Task.isCancelled {
+                        lockedOut = true
+                        try? await Task.sleep(for: .seconds(lock.lockoutRemaining + 0.05))
+                    }
+                    if !Task.isCancelled { lockedOut = false }
+                }
             }
 
             if lock.showsBiometricButton {

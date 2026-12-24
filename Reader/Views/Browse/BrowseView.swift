@@ -99,11 +99,15 @@ struct SourceView: View {
     @State private var page = 1
     @State private var next: String?
     @State private var hasMore = true
+    /// Pages in a row that brought nothing new.
+    @State private var emptyPages = 0
     @State private var loading = false
     @State private var error: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var listings: [SourceListing] = []
     @State private var listing: SourceListing?
+    /// The list was chosen, on the home page or in the menu, so it is shown even if it is the source's only one.
+    @State private var picked = false
     @State private var filters: [SourceFilter] = []
     @State private var selection = FilterSelection()
     @State private var showFilters = false
@@ -182,14 +186,14 @@ struct SourceView: View {
             async let loadedListings = source.listings()
             async let loadedFilters = source.filters()
             listings = await loadedListings
+            // Titles don't wait for the filters, which some sources have to fetch.
+            if !Task.isCancelled {
+                if listing == nil { listing = listings.first }
+                if mode == .browse && items.isEmpty && request == nil { reload() }
+            }
             filters = await loadedFilters
             // Left before the lists came: ask again next time.
-            guard !Task.isCancelled else {
-                started = false
-                return
-            }
-            if listing == nil { listing = listings.first }
-            if mode == .browse && items.isEmpty { reload() }
+            if Task.isCancelled { started = false }
         }
         .onChange(of: mode) { _, newValue in
             if newValue == .browse && items.isEmpty && !loading { reload() }
@@ -198,7 +202,7 @@ struct SourceView: View {
 
     private var grid: some View {
         ScrollView {
-            if let listing, query.isEmpty, listings.count > 1 {
+            if let listing = request?.listing, query.isEmpty {
                 HStack {
                     Text(listing.name).font(.headline)
                     Spacer()
@@ -240,6 +244,7 @@ struct SourceView: View {
 
     private func chooseListing(_ new: SourceListing?) {
         listing = new
+        picked = true
         selection = FilterSelection()
         query = ""
         reload()
@@ -249,7 +254,10 @@ struct SourceView: View {
         switch action {
         case .listing(let new):
             query = ""
+            // Filters from before would turn this into a search.
+            selection = FilterSelection()
             listing = new
+            picked = true
             mode = .browse
             reload()
         case .filters(let new):
@@ -267,13 +275,14 @@ struct SourceView: View {
         page = 1
         next = nil
         hasMore = true
+        emptyPages = 0
         error = nil
         loading = false
     }
 
     private func reload() {
         reset()
-        let useListing = query.isEmpty && selection.isEmpty && listings.count > 1
+        let useListing = query.isEmpty && selection.isEmpty && (picked || listings.count > 1)
         request = Request(query: query, filters: selection, listing: useListing ? listing : nil)
         loadMore(force: true)
     }
@@ -306,6 +315,7 @@ struct SourceView: View {
                     result = try await source.search(query: request.query, page: p, next: n, filters: request.filters)
                 }
                 guard !Task.isCancelled else { return }
+                let before = p == 1 ? 0 : items.count
                 if p == 1 {
                     let fresh = Self.unique(result.items)
                     if fresh != items { items = fresh }
@@ -317,8 +327,11 @@ struct SourceView: View {
                 next = result.next
                 page = p + 1
                 loading = false
-                // With titles hidden there may be too few to scroll, and scrolling is what asks for more.
-                if access.restricted, hasMore, page <= 6, shown.count < 12 { loadMore() }
+                emptyPages = items.count > before ? 0 : emptyPages + 1
+                // Scrolling is what asks for more. A page of titles already listed doesn't grow the list, and with
+                // titles hidden there may be too few to scroll.
+                let stuck = emptyPages > 0 && emptyPages <= 3
+                if hasMore, stuck || (access.restricted && page <= 6 && shown.count < 12) { loadMore() }
             } catch {
                 guard !Task.isCancelled else { return }
                 // Keep showing the saved results if the fresh load fails.

@@ -36,31 +36,44 @@ struct LibraryView: View {
         }
     }
 
-    /// Titles that may show right now: adult ones are hidden when the app was opened with the restricted passcode,
-    /// or when the setting says so.
-    private var entries: [LibraryEntry] {
-        access.restricted || hideAdult ? allEntries.filter { access.lists($0, hideAdult: hideAdult) } : allEntries
+    /// What the screen shows, worked out once per redraw.
+    private struct Shelf {
+        /// Titles that may show right now: adult ones are hidden when the app was opened with the restricted passcode,
+        /// or when the setting says so.
+        var entries: [LibraryEntry]
+        /// Tags, without those that only hold hidden titles.
+        var categories: [LibraryCategory]
+        /// How many of the titles have each tag.
+        var counts: [String: Int]
+        var activeCategory: LibraryCategory?
     }
 
-    /// Tags, without those that only hold hidden titles.
-    private var categories: [LibraryCategory] {
-        guard access.restricted || hideAdult else { return allCategories }
-        let entries = entries
-        return allCategories.filter { category in
-            // Empty tags stay, unless this is the restricted profile.
-            entries.contains { $0.categoryIds.contains(category.id) }
-                || (!access.restricted && !allEntries.contains { $0.categoryIds.contains(category.id) })
+    private static func tagCounts(_ entries: [LibraryEntry]) -> [String: Int] {
+        entries.reduce(into: [:]) { counts, entry in
+            for id in entry.categoryIds { counts[id, default: 0] += 1 }
         }
     }
 
-    private var activeCategory: LibraryCategory? { categories.first { $0.id == selectedCategory } }
+    private var shelf: Shelf {
+        var entries = allEntries, categories = allCategories
+        let hiding = access.restricted || hideAdult
+        if hiding { entries = entries.filter { access.lists($0, hideAdult: hideAdult) } }
+        let counts = Self.tagCounts(entries)
+        if hiding {
+            let all = access.restricted ? [:] : Self.tagCounts(allEntries)
+            // Empty tags stay, unless this is the restricted profile.
+            categories = categories.filter { counts[$0.id] != nil || (!access.restricted && all[$0.id] == nil) }
+        }
+        return Shelf(entries: entries, categories: categories, counts: counts,
+                     activeCategory: categories.first { $0.id == selectedCategory })
+    }
 
-    private var visible: [LibraryEntry] {
-        var list = entries
-        if let activeCategory { list = list.filter { $0.categoryIds.contains(activeCategory.id) } }
+    private func visible(on shelf: Shelf) -> [LibraryEntry] {
+        var list = shelf.entries
+        if let activeCategory = shelf.activeCategory { list = list.filter { $0.categoryIds.contains(activeCategory.id) } }
         if unreadOnly { list = list.filter { $0.unreadCount > 0 } }
         if !query.isEmpty {
-            let tagIds = Set(categories.filter { $0.name.localizedCaseInsensitiveContains(query) }.map(\.id))
+            let tagIds = Set(shelf.categories.filter { $0.name.localizedCaseInsensitiveContains(query) }.map(\.id))
             list = list.filter {
                 $0.displayTitle.localizedCaseInsensitiveContains(query) || $0.title.localizedCaseInsensitiveContains(query)
                     || !tagIds.isDisjoint(with: $0.categoryIds)
@@ -77,12 +90,13 @@ struct LibraryView: View {
     private let columns = [GridItem(.adaptive(minimum: 108, maximum: 180), spacing: 14)]
 
     var body: some View {
+        let shelf = shelf
         ScrollView {
-            if entries.isEmpty, !access.restricted, !allEntries.isEmpty {
+            if shelf.entries.isEmpty, !access.restricted, !allEntries.isEmpty {
                 ContentUnavailableView("Nothing to Show", systemImage: "eye.slash",
                                        description: Text("Your titles are hidden by a setting under Settings › Content."))
                     .padding(.top, 80)
-            } else if entries.isEmpty {
+            } else if shelf.entries.isEmpty {
                 ContentUnavailableView {
                     Label("Your Library Is Empty", systemImage: "books.vertical")
                 } description: {
@@ -93,30 +107,31 @@ struct LibraryView: View {
                 }
                 .padding(.top, 80)
             } else {
-                shelfPicker
+                shelfPicker(shelf)
                 if let status {
                     Text(status)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.bottom, 4)
                 }
-                let items = visible
+                let items = visible(on: shelf)
                 if items.isEmpty {
                     ContentUnavailableView {
                         Label(unreadOnly ? "Nothing Unread" : "Nothing Here", systemImage: "books.vertical")
                     } description: {
-                        Text(activeCategory == nil ? "No titles match." : "No titles have this tag yet. Touch and hold a title to tag it.")
+                        Text(shelf.activeCategory == nil ? "No titles match." : "No titles have this tag yet. Touch and hold a title to tag it.")
                     }
                     .padding(.top, 40)
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(items) { entry in
-                            NavigationLink(value: entry.manga) {
+                            let manga = entry.manga
+                            NavigationLink(value: manga) {
                                 CoverCard(title: entry.displayTitle, coverURL: entry.coverURLString.flatMap(URL.init(string:)),
-                                          sourceId: entry.sourceId, badge: entry.unreadCount, saved: entry.manga)
+                                          sourceId: entry.sourceId, badge: entry.unreadCount, saved: manga)
                             }
                             .buttonStyle(.plain)
-                            .contextMenu { contextMenu(for: entry) }
+                            .contextMenu { contextMenu(for: entry, categories: shelf.categories) }
                         }
                     }
                     .padding(.horizontal)
@@ -124,7 +139,7 @@ struct LibraryView: View {
                 }
             }
         }
-        .navigationTitle(activeCategory?.name ?? "Library")
+        .navigationTitle(shelf.activeCategory?.name ?? "Library")
         .searchable(text: $query, prompt: "Filter by title or tag")
         .refreshable { await Task { await refreshAll() }.value }
         .toolbar {
@@ -162,14 +177,15 @@ struct LibraryView: View {
         .sheet(item: $tagging) { entry in
             EntryTagsSheet(entry: entry)
         }
-        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+        // The buttons get the title itself: closing the alert may clear `renaming` before their action runs.
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { entry in
             TextField("Title", text: $newTitle)
-            Button("Save") { renaming?.rename(to: newTitle) }
-            if renaming?.customTitle != nil {
-                Button("Use Original Title") { renaming?.customTitle = nil }
+            Button("Save") { entry.rename(to: newTitle) }
+            if entry.customTitle != nil {
+                Button("Use Original Title") { entry.customTitle = nil }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("The new name is only used in your library.")
         }
         .alert("Library", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -189,18 +205,14 @@ struct LibraryView: View {
 
     // MARK: Pieces
 
-    private var shelfPicker: some View {
-        let entries = entries
-        let counts = entries.reduce(into: [String: Int]()) { counts, entry in
-            for id in entry.categoryIds { counts[id, default: 0] += 1 }
-        }
-        return ScrollView(.horizontal, showsIndicators: false) {
+    private func shelfPicker(_ shelf: Shelf) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                TagChip(title: "All", symbol: "books.vertical", color: .accentColor, count: entries.count,
-                        selected: activeCategory == nil) { selectedCategory = "" }
-                ForEach(categories) { category in
+                TagChip(title: "All", symbol: "books.vertical", color: .accentColor, count: shelf.entries.count,
+                        selected: shelf.activeCategory == nil) { selectedCategory = "" }
+                ForEach(shelf.categories) { category in
                     TagChip(title: category.name, symbol: "square.grid.2x2", color: TagColor.color(category.colorName),
-                            count: counts[category.id] ?? 0,
+                            count: shelf.counts[category.id] ?? 0,
                             selected: category.id == selectedCategory) { selectedCategory = category.id }
                 }
             }
@@ -210,7 +222,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private func contextMenu(for entry: LibraryEntry) -> some View {
+    private func contextMenu(for entry: LibraryEntry, categories: [LibraryCategory]) -> some View {
         Button("Rename…", systemImage: "pencil") {
             newTitle = entry.displayTitle
             renaming = entry
@@ -305,10 +317,15 @@ struct LibraryView: View {
                 context.insert(LibraryEntry(manga: manga))
             }
         }
-        let present = Set(series.map(\.key))
-        for entry in allEntries where entry.sourceId == LocalSource.sourceId && !present.contains(entry.key) {
-            CoverStore.remove(entry.key)
-            context.delete(entry)
+        let present = Dictionary(series.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        for entry in allEntries where entry.sourceId == LocalSource.sourceId {
+            if let manga = present[entry.key] {
+                // The app's folder moves with every update of the app, and the saved cover address points into it.
+                entry.update(with: entry.manga.merged(with: manga))
+            } else {
+                CoverStore.remove(entry.key)
+                context.delete(entry)
+            }
         }
     }
 }

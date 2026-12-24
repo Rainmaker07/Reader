@@ -25,11 +25,9 @@ struct RemoteImage: View {
         var known = ThumbnailCache.peek(url, size: maxDimension)
         var knownURL = known == nil ? nil : url
         // A library cover is read from the device right here, so it is part of the first frame too.
-        if known == nil, let saved, let record = CoverStore.load(saved.key),
-           let picture = try? ImageLoader.decode(record.image, maxDimension: maxDimension) {
-            known = picture
-            knownURL = URL(string: record.url)
-            if let url, knownURL == url { ThumbnailCache.store(picture, for: url, size: maxDimension) }
+        if known == nil, let saved, let kept = CoverStore.picture(for: saved.key, maxDimension: maxDimension) {
+            known = kept.picture
+            knownURL = kept.url
         }
         _image = State(initialValue: known)
         _shownURL = State(initialValue: knownURL)
@@ -99,28 +97,31 @@ struct RemoteImage: View {
         }
         if shownURL != url, let cached = ThumbnailCache.peek(url, size: maxDimension) { show(cached, for: url) }
         let mark = "\(manga.key)|\(url.absoluteString)"
-        let old = CoverStore.load(manga.key)
-        if image != nil, shownURL == url, old != nil, CoverStore.checked.contains(mark) { return }
+        let current = image != nil && shownURL == url
+        if current, CoverStore.checked.contains(mark) { return }
         failed = false
         CoverStore.checked.insert(mark)
         do {
             let data = try await download(url)
-            let digest = CoverStore.digest(data)
-            if image != nil, shownURL == url, old?.digest == digest, old?.url == url.absoluteString { return }
-            let size = maxDimension
-            let (picture, copy) = try await Task.detached(priority: .utility) {
+            let size = maxDimension, key = manga.key
+            let fresh = try await Task.detached(priority: .utility) { () -> (picture: UIImage, record: CoverStore.Record?)? in
+                let digest = CoverStore.digest(data)
+                if current, let old = CoverStore.load(key), old.digest == digest, old.url == url.absoluteString { return nil }
                 let picture = try ImageLoader.decode(data, maxDimension: size)
-                return (picture, picture.jpegData(compressionQuality: 0.85))
+                let copy = picture.jpegData(compressionQuality: 0.85)
+                return (picture, copy.map { CoverStore.Record(url: url.absoluteString, digest: digest, image: $0) })
             }.value
-            if let copy {
+            guard let fresh else { return }
+            // The mark is gone when the title left the library in the meantime: then its cover isn't kept.
+            if let record = fresh.record, CoverStore.checked.contains(mark) {
                 // Throws when the key for this title isn't loaded: then nothing is written.
                 do {
                     let sealing = try Vault.shared.sealing(for: manga)
-                    CoverStore.save(.init(url: url.absoluteString, digest: digest, image: copy), for: manga.key, sealing: sealing)
+                    CoverStore.save(record, for: key, sealing: sealing)
                 } catch {}
             }
-            ThumbnailCache.store(picture, for: url, size: size)
-            show(picture, for: url)
+            ThumbnailCache.store(fresh.picture, for: url, size: size)
+            if !Task.isCancelled { show(fresh.picture, for: url) }
         } catch {
             // The kept cover stays; try again next time.
             CoverStore.checked.remove(mark)
@@ -128,11 +129,11 @@ struct RemoteImage: View {
         }
     }
 
-    /// The cover as the site has it now, not as an earlier answer was cached.
+    /// The cover as the site has it now. An unchanged one costs a short "not modified" answer, not a download.
     private func download(_ url: URL) async throws -> Data {
-        if url.isFileURL { return try FileVault.read(url) }
+        if url.isFileURL { return try await Task.detached(priority: .utility) { try FileVault.read(url) }.value }
         var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.cachePolicy = .reloadRevalidatingCacheData
         if let sourceId, let source = await SourceManager.shared.loadedSource(id: sourceId) {
             await source.imageHeaders(for: url).forEach { request.setValue($1, forHTTPHeaderField: $0) }
         }

@@ -10,6 +10,8 @@ struct PaperbackFormView: View {
     /// A nested page starts empty and fills in once the extension has built it.
     @State private var loaded: Bool
     @FocusState private var focused: String?
+    /// The text field with typing the extension hasn't been told about yet.
+    @State private var edited: String?
     @Environment(\.dismiss) private var dismiss
 
     init(source: PaperbackSource, title: String, form: PaperbackForm, needsLoad: Bool = false) {
@@ -46,6 +48,7 @@ struct PaperbackFormView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         Task {
+                            await commitEdited()
                             await run(submit, nil)
                             dismiss()
                         }
@@ -57,6 +60,8 @@ struct PaperbackFormView: View {
             if let old, old != new { commitText(id: old) }
         }
         .task { await reload() }
+        // Leaving with the back button doesn't end the editing first.
+        .onDisappear { Task { await commitEdited() } }
     }
 
     // MARK: Rows
@@ -192,17 +197,24 @@ struct PaperbackFormView: View {
             set: { value in
                 guard row(s, r) != nil else { return }
                 form.sections[s].rows[r][keyPath: path] = value
-                if commit { send(form.sections[s].rows[r].ref, value) }
+                if commit { send(form.sections[s].rows[r].ref, value) } else { edited = form.sections[s].rows[r].id }
             })
     }
 
+    private func textRow(id: String) -> PaperbackFormRow? {
+        form.sections.lazy.flatMap(\.rows).first { $0.id == id && $0.kind == "text" }
+    }
+
     private func commitText(id: String) {
-        for section in form.sections {
-            if let row = section.rows.first(where: { $0.id == id && $0.kind == "text" }) {
-                send(row.ref, row.text ?? "")
-                return
-            }
-        }
+        guard let row = textRow(id: id) else { return }
+        if edited == id { edited = nil }
+        send(row.ref, row.text ?? "")
+    }
+
+    private func commitEdited() async {
+        guard let id = edited, let row = textRow(id: id), let ref = row.ref else { return }
+        edited = nil
+        await run(ref, row.text ?? "")
     }
 
     private func send(_ ref: String?, _ value: Any?) {
@@ -224,7 +236,16 @@ struct PaperbackFormView: View {
 
     private func reload() async {
         do {
-            form = try await source.settingsForm(ref: form.ref, fresh: false)
+            var fresh = try await source.settingsForm(ref: form.ref, fresh: false)
+            // Typing that goes on while the form reloads stays.
+            if let id = edited, let typed = textRow(id: id)?.text {
+                for s in fresh.sections.indices {
+                    for r in fresh.sections[s].rows.indices where fresh.sections[s].rows[r].id == id {
+                        fresh.sections[s].rows[r].text = typed
+                    }
+                }
+            }
+            form = fresh
         } catch {
             failure = error.localizedDescription
         }

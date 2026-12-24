@@ -10,7 +10,7 @@ struct HistoryView: View {
     private var records: [ChapterProgress] { access.restricted ? allRecords.filter { access.allows($0) } : allRecords }
 
     /// Latest record per title, grouped by day.
-    private var grouped: [(day: Date, items: [ChapterProgress])] {
+    private func grouped(_ records: [ChapterProgress]) -> [(day: Date, items: [ChapterProgress])] {
         var seen = Set<String>()
         let latest = records.filter { seen.insert($0.mangaKey).inserted }
         let byDay = Dictionary(grouping: latest) { Calendar.current.startOfDay(for: $0.updatedAt) }
@@ -18,8 +18,9 @@ struct HistoryView: View {
     }
 
     var body: some View {
+        let records = records
         List {
-            ForEach(grouped, id: \.day) { group in
+            ForEach(grouped(records), id: \.day) { group in
                 Section {
                     ForEach(group.items) { record in
                         if let manga = record.manga {

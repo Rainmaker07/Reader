@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.7.0]
+
+A second review of the whole app for bugs and slow spots.
+
+### Faster and smoother
+- Library: kept covers are read and decoded once instead of on every redraw, filters and tag counts are worked out once per redraw, and cover shadows and badges are cheaper to draw.
+- A title's chapters show as soon as they arrive instead of waiting for its description. Newer Aidoku sources load both from one visit to the site.
+- Reader: the next pages of downloads, archives and PDFs are prepared ahead. PDFs stay open while reading.
+- An encrypted library is only written again when something changed.
+- Checking covers for changes no longer downloads unchanged ones again when the site supports it.
+- Browsing a source doesn't wait for its filters. Downloads are read side by side at launch.
+- Aidoku sources: less copying of text and data, and quicker page processing.
+
+### Fixed
+- Importing a folder of CBZ or PDF files, or of image folders, now adds it as a series. Before, it never appeared.
+- Paperback extensions: repeating timers never ran; web addresses and MD5 of non-English text could come out wrong; an extension that failed to start while offline is started again when used.
+- Browse: a list opened from a source's home page could show something else. Scrolling no longer stops at a page of titles already listed.
+- Filters that start with something selected can be cleared.
+- Text typed into an extension's settings is kept when saving or going back right away.
+- The passcode keypad comes back by itself when the wait after wrong codes is over.
+- Renaming a title and restoring a protected backup could do nothing after tapping the button.
+- Covers of your own files could go missing after an app update, or stay old after files were replaced.
+- Chapters a source lists twice show once. Marking chapters as read keeps the time they were really read.
+- Notifications no longer name hidden titles.
+
 ## [0.6.2]
 
 ### Added
@@ -14,7 +39,7 @@
 
 ### Added
 - Library covers are kept on the device and show as soon as the library opens. Each one is compared with the site once per launch, in the background, and replaced if it changed.
-- Settings › Content › "Hide 18+ Titles in Library": keeps them off the library screen even when the app is fully unlocked.
+- Settings › Content: a setting that hides restricted titles from the library screen even when the app is fully unlocked.
 
 ## [0.5.1]
 

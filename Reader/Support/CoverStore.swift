@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UIKit
 
 /// Covers of library titles, kept on the device so they are there the moment the library opens.
 ///
@@ -25,6 +26,41 @@ enum CoverStore {
         return url
     }()
 
+    /// A kept cover, decoded. Without a picture it means that none is kept, so the disk isn't asked again.
+    private final class Kept {
+        let picture: UIImage?
+        let url: URL?
+        init(_ picture: UIImage?, _ url: URL?) {
+            self.picture = picture
+            self.url = url
+        }
+    }
+
+    /// Lists build their rows again on every redraw, so reading and decoding happens once per title.
+    nonisolated(unsafe) private static let memory: NSCache<NSString, Kept> = {
+        let c = NSCache<NSString, Kept>()
+        c.totalCostLimit = 64 << 20
+        return c
+    }()
+
+    /// The kept cover of a title and the address it came from, ready for the first frame.
+    static func picture(for mangaKey: String, maxDimension: CGFloat) -> (picture: UIImage, url: URL?)? {
+        let name = mangaKey as NSString
+        let kept: Kept
+        if let known = memory.object(forKey: name) {
+            kept = known
+        } else {
+            let record = load(mangaKey)
+            let picture = record.flatMap { try? ImageLoader.decode($0.image, maxDimension: maxDimension) }
+            kept = Kept(picture, record.flatMap { URL(string: $0.url) })
+            memory.setObject(kept, forKey: name, cost: picture.map { Int($0.size.width * $0.size.height * 4) } ?? 0)
+        }
+        return kept.picture.map { ($0, kept.url) }
+    }
+
+    /// Drops what was read, for when the library locks or unlocks: which covers can be opened changes with it.
+    static func forgetPictures() { memory.removeAllObjects() }
+
     /// Addresses already compared with the site since the app started.
     @MainActor static var checked: Set<String> = []
 
@@ -46,11 +82,13 @@ enum CoverStore {
         encoder.outputFormat = .binary
         guard let data = try? encoder.encode(record) else { return }
         try? FileVault.write(data, to: file(mangaKey), sealing: sealing)
+        memory.removeObject(forKey: mangaKey as NSString)
     }
 
     @MainActor
     static func remove(_ mangaKey: String) {
         try? FileManager.default.removeItem(at: file(mangaKey))
+        memory.removeObject(forKey: mangaKey as NSString)
         checked = checked.filter { !$0.hasPrefix("\(mangaKey)|") }
     }
 
@@ -58,6 +96,7 @@ enum CoverStore {
     static func removeAll() {
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        forgetPictures()
         checked = []
     }
 }

@@ -14,6 +14,7 @@ final class ZipArchive: @unchecked Sendable {
     let url: URL
     private let data: Data
     private(set) var entries: [Entry] = []
+    private var positions: [String: Int] = [:]
 
     init(url: URL) throws {
         self.url = url
@@ -54,6 +55,7 @@ final class ZipArchive: @unchecked Sendable {
             offset += 46 + nameLen + extraLen + commentLen
         }
         entries = result
+        positions = Dictionary(result.enumerated().map { ($1.path, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Image entries in natural reading order.
@@ -63,7 +65,7 @@ final class ZipArchive: @unchecked Sendable {
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
-    func entry(named path: String) -> Entry? { entries.first { $0.path == path } }
+    func entry(named path: String) -> Entry? { positions[path].map { entries[$0] } }
 
     func extract(_ entry: Entry) throws -> Data {
         let o = entry.localHeaderOffset

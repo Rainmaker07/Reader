@@ -45,10 +45,12 @@ enum LibraryUpdater {
             return
         }
         let gained = entry.lastChapterCount > 0 ? max(0, chapters.count - entry.lastChapterCount) : 0
-        if gained > 0 { summary.updated.append((entry.displayTitle, gained)) }
-        entry.lastChapterCount = chapters.count
+        // A notification must not name a title that is hidden right now.
+        if gained > 0, ContentAccess.shared.allows(entry) { summary.updated.append((entry.displayTitle, gained)) }
+        if entry.lastChapterCount != chapters.count { entry.lastChapterCount = chapters.count }
         // Read now, not at the start: chapters may have been read during the refresh.
-        entry.unreadCount = unread(chapters, read: readIds(context, mangaKey: entry.key)[entry.key] ?? [])
+        let count = unread(chapters, read: readIds(context, mangaKey: entry.key)[entry.key] ?? [])
+        if entry.unreadCount != count { entry.unreadCount = count }
         entry.lastCheckedAt = .now
     }
 
@@ -111,11 +113,13 @@ enum LibraryUpdater {
     static func markAll(_ entry: LibraryEntry, read: Bool, context: ModelContext) -> Bool {
         guard let chapters = ChapterCache.load(for: entry.key), !chapters.isEmpty else { return false }
         let manga = entry.manga
-        let mangaData = try? JSONEncoder().encode(manga)
+        let mangaData = ChapterProgress.encoded(manga)
         let mangaKey = entry.key
         let existing = (try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.mangaKey == mangaKey }))) ?? []
         var byChapter = Dictionary(existing.map { ($0.chapterId, $0) }, uniquingKeysWith: { a, _ in a })
         for chapter in chapters {
+            // A chapter without a record is unread already.
+            if !read, byChapter[chapter.id] == nil { continue }
             let record = byChapter[chapter.id] ?? {
                 let created = ChapterProgress(manga: manga, chapter: chapter, mangaData: mangaData)
                 context.insert(created)
@@ -124,7 +128,6 @@ enum LibraryUpdater {
             }()
             record.completed = read
             if !read { record.page = 0 }
-            record.updatedAt = .now
         }
         entry.unreadCount = read ? 0 : chapters.count
         return true
@@ -378,7 +381,11 @@ enum BackupManager {
         if !backup.extensions.isEmpty { await manager.refreshRepositories() }
         for item in backup.extensions {
             guard !manager.installed.contains(where: { $0.info.id == item.sourceId && $0.info.kind.rawValue == item.kind }),
-                  let ext = manager.available.first(where: { $0.sourceId == item.sourceId && $0.kind.rawValue == item.kind }) else { continue }
+                  item.kind != SourceKind.builtin.rawValue else { continue }
+            guard let ext = manager.available.first(where: { $0.sourceId == item.sourceId && $0.kind.rawValue == item.kind }) else {
+                result.failures.append("\(item.sourceId): not found in its repository")
+                continue
+            }
             do {
                 try await manager.install(ext)
                 result.extensions += 1

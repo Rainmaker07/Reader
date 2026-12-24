@@ -1,20 +1,20 @@
-# Reader
+# Hardback
 
-A native iOS manga reader in SwiftUI. Its layout follows Paperback (Library, Browse, History, Search), styled with iOS 26 Liquid Glass. It can run **Paperback** (JavaScript) and **Aidoku** (WebAssembly) extensions.
+A native iOS manga reader in SwiftUI. Its layout follows Paperback (Library, Browse, History, Search), styled with iOS 26 Liquid Glass. It can run **Paperback** (JavaScript) and **Aidoku** (WebAssembly) extensions. The Xcode project and the code are still named *Reader*.
 
-> Reader ships **without any third-party sources**. You add repositories yourself. Use only sources you have the right to read.
+> Hardback ships **without any third-party sources**. You add repositories yourself. Use only sources you have the right to read.
 
-## Version 0.1
+## Features
 
-| Area | Status |
-| --- | --- |
-| Local library: CBZ / ZIP / PDF / image folders, imported or dropped into *Files › On My iPhone › Reader* | ✅ |
-| Paperback extensions (JavaScriptCore): 0.6 `paperback-extensions-common`, 0.8 `@paperback/types`, 1.0 `Application.*` | ✅ first pass |
-| Aidoku extensions (WebAssembly via WasmKit): original import ABI and the 2025 `aidoku-rs` source API | ✅ first pass |
-| Reader: right-to-left, left-to-right, vertical paged, webtoon; pinch and double-tap zoom; tap zones; chapter-to-chapter | ✅ |
-| Library, History, global Search, reading progress (SwiftData) | ✅ |
-| Cloudflare: challenges open a web view automatically, requests retry with the clearance cookie; *Open Website* per source | ✅ |
-| Downloads, trackers (AniList/MAL), source settings UI | planned |
+- **Your own files:** CBZ, ZIP, PDF and image folders, imported or dropped into *Files › On My iPhone › Hardback*.
+- **Paperback extensions** (JavaScriptCore): 0.6 `paperback-extensions-common`, 0.8 `@paperback/types` and 1.0 `Application.*`, with their settings.
+- **Aidoku extensions** (WebAssembly via WasmKit): the original API and the 2025 `aidoku-rs` API, with home pages, filters and settings.
+- **Reader:** right-to-left, left-to-right, vertical and webtoon modes, zoom, tap zones, and one chapter flowing into the next.
+- **Library:** tags, renaming, covers kept on the device, refresh with notifications, history and reading progress.
+- **Downloads** for offline reading, and backups that can be protected with a password.
+- **App lock** with passcode and Face ID, and an encrypted library.
+- **Cloudflare:** challenges are solved in a web view and requests retry by themselves.
+- **Privacy:** sources that contact known tracking services are marked. A request log shows what was sent.
 
 ## Install on your iPhone (Xcode)
 
@@ -57,4 +57,4 @@ Reader/
 
 **Paperback.** A repository is a static site with `versioning.json` and `<id>/index.js` bundles. Each bundle runs in its own `JSContext`. `paperback-shim.js` provides the globals that extensions call (`App.createRequestManager`, `App.createChapter`, `Application.scheduleRequest` and the rest). Network requests go through native `URLSession`, and the shim normalises the results of every API generation into one shape.
 
-**Aidoku.** A repository is a static site with `index.min.json` and `.aix` packages, which are zips containing `main.wasm` and `source.json`. Reader reads the module's import and export signatures, then supplies matching host functions for the `std`, `net`, `html` (SwiftSoup), `json`, `defaults`, `aidoku` and `env` modules, and calls `get_manga_list`, `get_manga_details`, `get_chapter_list` and `get_page_list`. iOS doesn't allow JIT, so WasmKit interprets the code.
+**Aidoku.** A repository is a static site with `index.min.json` and `.aix` packages, which are zips containing `main.wasm` and `source.json`. Hardback reads the module's import and export signatures, then supplies matching host functions for the `std`, `net`, `html` (SwiftSoup), `json`, `defaults`, `aidoku` and `env` modules, and calls `get_manga_list`, `get_manga_details`, `get_chapter_list` and `get_page_list`. iOS doesn't allow JIT, so WasmKit interprets the code.

@@ -11,15 +11,33 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
     init(info: SourceInfo, bundle: String) throws {
         self.info = info
         runtime = try PaperbackRuntime(sourceId: info.id, bundle: bundle)
-        let runtime = self.runtime
-        let id = info.id
-        ready = Task {
+        ready = start()
+    }
+
+    private func start() -> Task<Void, Error> {
+        let runtime = runtime, id = info.id
+        return Task {
             _ = try await runtime.invoke("load", [id])
             _ = try await runtime.invoke("initialise", [])
         }
     }
 
-    private func waitReady() async throws { try await ready?.value }
+    /// Waits for the extension to start. One that failed (it may load something from its site first, and the phone
+    /// can be offline at launch) gets another chance the next time it is used.
+    private func waitReady() async throws {
+        let task = lock.withLock { () -> Task<Void, Error> in
+            if let ready { return ready }
+            let again = start()
+            ready = again
+            return again
+        }
+        do {
+            try await task.value
+        } catch {
+            lock.withLock { if ready == task { ready = nil } }
+            throw error
+        }
+    }
 
     private struct Tile: Decodable { let id: String; let title: String; let image: String?; let subtitle: String? }
     private struct SearchResponse: Decodable { let items: [Tile]; let metadata: JSONValue? }
@@ -171,8 +189,10 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
     static func stripHTML(_ s: String) -> String {
         s.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
             .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+            // Last, or "&amp;lt;" would turn into a bracket.
+            .replacingOccurrences(of: "&amp;", with: "&")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

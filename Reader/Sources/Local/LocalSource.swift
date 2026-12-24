@@ -117,7 +117,9 @@ final class LocalSource: MangaSource, @unchecked Sendable {
         chapterExtensions.contains(url.pathExtension.lowercased())
     }
 
-    private func isDirectory(_ url: URL) -> Bool {
+    private func isDirectory(_ url: URL) -> Bool { Self.isFolder(url) }
+
+    private static func isFolder(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
     }
 
@@ -137,12 +139,16 @@ final class LocalSource: MangaSource, @unchecked Sendable {
     private func cover(for url: URL) -> URL? {
         let safe = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
         let target = Self.coverCache.appending(path: "\(safe).jpg")
-        if fm.fileExists(atPath: target.path(percentEncoded: false)) { return target }
+        // A cover older than its files (some were added or replaced since) is made again.
+        func changed(_ file: URL) -> Date? {
+            (try? fm.attributesOfItem(atPath: file.path(percentEncoded: false)))?[.modificationDate] as? Date
+        }
+        if let made = changed(target), made >= changed(url) ?? .distantPast { return target }
         let first = isDirectory(url) ? chapterURLs(in: url).first : url
         guard let first, let page = try? Self.pages(at: first).first,
               let image = try? ImageLoader.decodeLocal(page, maxDimension: 600),
               let jpeg = image.jpegData(compressionQuality: 0.8) else { return nil }
-        try? jpeg.write(to: target)
+        try? jpeg.write(to: target, options: .atomic)
         return target
     }
 
@@ -168,35 +174,62 @@ final class LocalSource: MangaSource, @unchecked Sendable {
 
     // MARK: Import
 
-    /// Copies picked files into the library. Files are grouped into a series folder by their name.
+    /// Copies picked files into the library. Files are grouped into a series folder by their name;
+    /// a folder that holds chapters becomes a series itself.
     static func importFiles(_ urls: [URL]) throws -> Int {
         var imported = 0
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let name = url.deletingPathExtension().lastPathComponent
-            let seriesName = guessSeriesName(name)
-            let folder = root.appending(path: seriesName, directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let destination = folder.appending(path: url.lastPathComponent)
-            // Picking a file that is already in the library must not delete it before copying it.
-            if url.resolvingSymlinksInPath().path != destination.resolvingSymlinksInPath().path {
-                // Copied next to its place first, so a copy that fails leaves the old file alone.
-                let copy = folder.appending(path: ".importing-\(UUID().uuidString)")
-                do {
-                    try FileManager.default.copyItem(at: url, to: copy)
-                    try? FileManager.default.removeItem(at: destination)
-                    try FileManager.default.moveItem(at: copy, to: destination)
-                } catch {
-                    try? FileManager.default.removeItem(at: copy)
-                    throw error
-                }
+            let found = chapters(toImport: url)
+            guard !found.isEmpty else { throw SourceError("No chapters or images were found in “\(url.lastPathComponent)”.") }
+            for item in found {
+                try copy(item.file, toSeries: item.series)
+                imported += 1
             }
-            // Invalidate cached cover for the series.
-            try? FileManager.default.removeItem(at: coverCache.appending(path: "\(seriesName).jpg"))
-            imported += 1
         }
         return imported
+    }
+
+    /// The chapters in a picked file or folder, each with the series it belongs to.
+    static func chapters(toImport url: URL) -> [(series: String, file: URL)] {
+        guard isFolder(url) else {
+            return [(guessSeriesName(url.deletingPathExtension().lastPathComponent), url)]
+        }
+        func contents(_ folder: URL) -> [URL] {
+            (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        }
+        func hasImages(_ list: [URL]) -> Bool { list.contains { ZipArchive.isImage($0.lastPathComponent) } }
+        let inside = contents(url)
+        let folders = inside.filter(isFolder)
+        let imageFolders = folders.filter { hasImages(contents($0)) }
+        let chapters = inside.filter { isChapterFile($0) && !isFolder($0) } + imageFolders
+        if chapters.isEmpty, hasImages(inside) { return [(guessSeriesName(url.lastPathComponent), url)] }
+        // Folders of chapters inside this one are series of their own.
+        let others = folders.filter { !imageFolders.contains($0) }.flatMap { Self.chapters(toImport: $0) }
+        return chapters.map { (url.lastPathComponent, $0) } + others
+    }
+
+    private static func copy(_ file: URL, toSeries series: String) throws {
+        let fm = FileManager.default
+        let folder = root.appending(path: series, directoryHint: .isDirectory)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destination = folder.appending(path: file.lastPathComponent)
+        // Picking a file that is already in the library must not delete it before copying it.
+        if file.resolvingSymlinksInPath().path != destination.resolvingSymlinksInPath().path {
+            // Copied next to its place first, so a copy that fails leaves the old file alone.
+            let copy = folder.appending(path: ".importing-\(UUID().uuidString)")
+            do {
+                try fm.copyItem(at: file, to: copy)
+                try? fm.removeItem(at: destination)
+                try fm.moveItem(at: copy, to: destination)
+            } catch {
+                try? fm.removeItem(at: copy)
+                throw error
+            }
+        }
+        // The cover may come from this file now.
+        try? fm.removeItem(at: coverCache.appending(path: "\(series).jpg"))
     }
 
     static func guessSeriesName(_ fileName: String) -> String {

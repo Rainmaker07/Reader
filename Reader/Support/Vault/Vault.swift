@@ -39,6 +39,10 @@ final class Vault {
     private var sticky: Set<String> = []
     private var observer: NSObjectProtocol?
     private var pending: Task<Void, Never>?
+    /// Set by every save of the library, so leaving the app without having changed anything writes nothing.
+    nonisolated private static let changes = ChangeFlag()
+    /// A background save has taken the changes but may not have written them yet.
+    private var savingInBackground = false
     /// Only one save writes the files at a time, and only while the library it read is still the open one.
     nonisolated private static let writer = VaultWriter()
 
@@ -176,6 +180,7 @@ final class Vault {
         do {
             let (container, adultKeys) = try loadContainer(main: mainKey, adult: adult)
             VaultKeys.shared.set(main: mainKey, adult: adult)
+            CoverStore.forgetPictures()
             if adult == nil { VaultKeys.shared.clearAdult() }
             sticky.formUnion(adultKeys)
             Self.writer.retire()
@@ -247,7 +252,9 @@ final class Vault {
 
     private func startObserving() {
         guard observer == nil else { return }
-        observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] _ in
+        observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] _ in
+            // Marked right here on the saving thread: a flush may follow before the main thread gets to the rest.
+            Self.changes.raise()
             Task { @MainActor in self?.scheduleFlush() }
         }
     }
@@ -276,7 +283,11 @@ final class Vault {
     private func saveJob() -> SaveJob? {
         guard enabled, active, !working, let mainKey = VaultKeys.shared.key(adult: false) else { return nil }
         let container = ContainerHost.shared.container
-        if container.mainContext.hasChanges { try? container.mainContext.save() }
+        if container.mainContext.hasChanges {
+            Self.changes.raise()
+            try? container.mainContext.save()
+        }
+        guard Self.changes.lower() || savingInBackground else { return nil }
         let manager = SourceManager.shared
         let adultSources = Set((manager.installed.map(\.info) + manager.sources.map(\.info)).filter(\.isNSFW).map(\.id))
         return SaveJob(container: container, mainKey: mainKey, adultKey: adultLoaded ? VaultKeys.shared.key(adult: true) : nil,
@@ -310,18 +321,23 @@ final class Vault {
         do {
             sticky.formUnion(try Self.run(job))
         } catch {
+            Self.changes.raise()
             notice = "The library couldn't be saved: \(error.localizedDescription)"
         }
     }
 
     /// The same save without holding up the interface, used while reading.
     private func flushInBackground() async {
-        guard let job = saveJob() else { return }
+        guard !savingInBackground, let job = saveJob() else { return }
+        savingInBackground = true
+        defer { savingInBackground = false }
         let result = await Task.detached(priority: .utility) { Result { try Self.run(job) } }.value
         guard active, job.turn == Self.writer.turn else { return }
         switch result {
         case .success(let adult): sticky.formUnion(adult)
-        case .failure(let error): notice = "The library couldn't be saved: \(error.localizedDescription)"
+        case .failure(let error):
+            Self.changes.raise()
+            notice = "The library couldn't be saved: \(error.localizedDescription)"
         }
     }
 
@@ -362,6 +378,8 @@ final class Vault {
     func refreshAdultSources() {
         let ids = SourceManager.shared.installed.map(\.info).filter(\.isNSFW).map(\.id)
         VaultKeys.shared.setAdultSources(Set(ids))
+        // Which file a title belongs in can depend on this.
+        if active { Self.changes.raise() }
     }
 
     /// Keeps the Face ID copy of the 18+ key in step with the app lock settings.
@@ -549,10 +567,27 @@ final class Vault {
         URLCache.shared.removeAllCachedResponses()
         HTTP.session.configuration.urlCache?.removeAllCachedResponses()
         MangaCoder.clear()
+        CoverStore.forgetPictures()
         try? FileManager.default.removeItem(at: LocalSource.coverCache)
         Task {
             await SearchCache.shared.clear()
             await ImageLoader.shared.clearMemory()
+        }
+    }
+}
+
+/// Remembers, from any thread, that something changed.
+final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raised = false
+
+    func raise() { lock.withLock { raised = true } }
+
+    /// Takes the flag down and says whether it was up.
+    func lower() -> Bool {
+        lock.withLock {
+            defer { raised = false }
+            return raised
         }
     }
 }

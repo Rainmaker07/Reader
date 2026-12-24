@@ -32,6 +32,8 @@ protocol MangaSource: AnyObject, Sendable {
     func search(query: String, page: Int, next: String?) async throws -> SearchResults
     func mangaDetails(_ manga: Manga) async throws -> Manga
     func chapters(for manga: Manga) async throws -> [Chapter]
+    /// Both of the above from one visit to the site. `nil` when the source answers them separately.
+    func detailsAndChapters(for manga: Manga) async throws -> (details: Manga, chapters: [Chapter])?
     func pages(for manga: Manga, chapter: Chapter) async throws -> [Page]
     /// Headers the source wants attached when images are downloaded (referer, cookies…).
     func imageHeaders(for url: URL) async -> [String: String]
@@ -52,6 +54,7 @@ protocol MangaSource: AnyObject, Sendable {
 }
 
 extension MangaSource {
+    func detailsAndChapters(for manga: Manga) async throws -> (details: Manga, chapters: [Chapter])? { nil }
     func imageHeaders(for url: URL) async -> [String: String] { [:] }
     func loadImage(url: URL, context: [String: String]?) async throws -> Data? { nil }
     func listings() async -> [SourceListing] { [] }

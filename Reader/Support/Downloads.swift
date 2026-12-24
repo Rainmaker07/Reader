@@ -83,22 +83,27 @@ final class DownloadManager {
         let fm = FileManager.default
         try? fm.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: root.path(percentEncoded: false))
         let folders = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        for folder in folders {
-            if folder.pathExtension == "partial" {
-                if cleanPartials { try? fm.removeItem(at: folder) }
-                continue
-            }
-            guard let data = try? FileVault.read(folder.appending(path: "record.json")),
-                  let record = try? JSONDecoder.iso.decode(Record.self, from: data) else { continue }
-            records[record.id] = record
+        if cleanPartials {
+            for folder in folders where folder.pathExtension == "partial" { try? fm.removeItem(at: folder) }
         }
+        let found = Self.readRecords(in: folders.filter { $0.pathExtension != "partial" })
+        records = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Reads many records side by side; one after another held up the launch with a few hundred downloads.
+    private nonisolated static func readRecords(in folders: [URL]) -> [Record] {
+        let lock = NSLock()
+        nonisolated(unsafe) var found: [Record] = []
+        DispatchQueue.concurrentPerform(iterations: folders.count) { index in
+            guard let data = try? FileVault.read(folders[index].appending(path: "record.json")),
+                  let record = try? JSONDecoder.iso.decode(Record.self, from: data) else { return }
+            lock.withLock { found.append(record) }
+        }
+        return found
     }
 
     /// Re-reads the downloads, for when library encryption unlocks or locks.
-    func reload() {
-        records = [:]
-        loadRecords(cleanPartials: false)
-    }
+    func reload() { loadRecords(cleanPartials: false) }
 
     /// Encrypts (or decrypts) every finished download in place.
     func reseal(encrypt: Bool) async {
@@ -284,6 +289,10 @@ final class DownloadManager {
                 }
             }
             if cancelled.contains(id) { throw CancellationError() }
+            // Encryption was turned on or off meanwhile: these pages are in the wrong form now.
+            guard Vault.isEnabled == (sealing != nil) else {
+                throw SourceError("Library encryption changed during this download. Try again.")
+            }
 
             let record = Record(
                 id: id, mangaKey: job.manga.key, sourceId: job.manga.sourceId, mangaTitle: job.manga.title,

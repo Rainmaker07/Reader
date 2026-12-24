@@ -191,17 +191,23 @@ final class SourceManager {
         guard !repositories.contains(where: { $0.url == base }) else { throw SourceError("Repository already added") }
 
         if case let (name, items)? = try? await fetchPaperback(base) {
-            repositories.append(ExtensionRepository(url: base, name: name, kind: .paperback))
+            try add(ExtensionRepository(url: base, name: name, kind: .paperback))
             available.removeAll { $0.repository == base }
             available += items
         } else if case let (name, items)? = try? await fetchAidoku(base) {
-            repositories.append(ExtensionRepository(url: base, name: name, kind: .aidoku))
+            try add(ExtensionRepository(url: base, name: name, kind: .aidoku))
             available.removeAll { $0.repository == base }
             available += items
         } else {
             throw SourceError("No Paperback versioning.json or Aidoku index.min.json found at that address")
         }
         save()
+    }
+
+    /// Checked again here: a second tap can add the same address while the first is still loading.
+    private func add(_ repository: ExtensionRepository) throws {
+        guard !repositories.contains(where: { $0.url == repository.url }) else { throw SourceError("Repository already added") }
+        repositories.append(repository)
     }
 
     func removeRepository(_ repo: ExtensionRepository) {
@@ -433,6 +439,7 @@ final class SourceManager {
         let data = try Data(contentsOf: url)
         let temp = URL.temporaryDirectory.appending(path: url.lastPathComponent)
         try data.write(to: temp)
+        defer { try? fm.removeItem(at: temp) }
         let kind: SourceKind = url.pathExtension.lowercased() == "aix" ? .aidoku : .paperback
         var id = url.deletingPathExtension().lastPathComponent
         var name = id

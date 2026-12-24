@@ -434,7 +434,7 @@ private struct EditableListView: View {
     private func add() {
         let value = newValue.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else { return }
-        save(values + [value])
+        if !values.contains(value) { save(values + [value]) }
         newValue = ""
     }
 

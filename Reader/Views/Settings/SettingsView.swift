@@ -161,17 +161,16 @@ struct SettingsView: View {
                  ? "Choose a password. The backup is encrypted with it."
                  : "Choose a password to encrypt the backup, or leave it empty for a plain file.")
         }
-        .alert("Password Needed", isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } })) {
+        .alert("Password Needed", isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
+               presenting: pendingRestore) { data in
             SecureField("Password", text: $restorePassword)
             Button("Restore") {
-                let data = pendingRestore
                 let password = restorePassword
-                pendingRestore = nil
                 restorePassword = ""
-                if let data { restore(data, password: password) }
+                restore(data, password: password)
             }
             Button("Cancel", role: .cancel) { restorePassword = "" }
-        } message: {
+        } message: { _ in
             Text("This backup is encrypted. Enter the password you chose when you made it.")
         }
         .fileExporter(isPresented: $exportingBackup, document: backupDocument, contentType: .json,

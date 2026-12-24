@@ -342,3 +342,77 @@ final class RenameTests: XCTestCase {
         XCTAssertEqual(entry.displayTitle, "Original")
     }
 }
+
+final class ReviewTests: XCTestCase {
+    private func folder(_ files: [String]) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appending(path: "import-\(UUID().uuidString)", directoryHint: .isDirectory)
+        for file in files {
+            let url = root.appending(path: file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: url)
+        }
+        return root
+    }
+
+    func testFolderOfChaptersBecomesASeries() throws {
+        let root = try folder(["Berserk/Vol 1.cbz", "Berserk/Vol 2.cbz", "Berserk/Extra/1.jpg", "Other/Ch 1.pdf"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let one = LocalSource.chapters(toImport: root.appending(path: "Berserk", directoryHint: .isDirectory))
+        XCTAssertEqual(Set(one.map(\.series)), ["Berserk"])
+        XCTAssertEqual(Set(one.map(\.file.lastPathComponent)), ["Vol 1.cbz", "Vol 2.cbz", "Extra"])
+        // A folder of series gives each its own.
+        XCTAssertEqual(Set(LocalSource.chapters(toImport: root).map(\.series)), ["Berserk", "Other"])
+    }
+
+    func testFolderOfImagesIsOneChapter() throws {
+        let root = try folder(["Naruto Ch 5/1.jpg", "Naruto Ch 5/2.jpg"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let found = LocalSource.chapters(toImport: root.appending(path: "Naruto Ch 5", directoryHint: .isDirectory))
+        XCTAssertEqual(found.map(\.series), ["Naruto"])
+        XCTAssertEqual(found.map(\.file.lastPathComponent), ["Naruto Ch 5"])
+    }
+
+    func testRefererKeepsTwoPartSuffixes() {
+        XCTAssertEqual(HTTP.refererRoot(for: URL(string: "https://example.co.uk/a.jpg"))?.contains("example.co.uk"), true)
+        XCTAssertEqual(HTTP.refererRoot(for: URL(string: "https://cdn.example.com/a.jpg"))?.contains("cdn."), false)
+    }
+
+    func testAbandonedTitlesCountAsCancelled() {
+        XCTAssertEqual(PublishingStatus(fuzzy: "Abandoned"), .cancelled)
+        XCTAssertEqual(PublishingStatus(fuzzy: "Discontinued"), .cancelled)
+        XCTAssertEqual(PublishingStatus(fuzzy: "Ongoing"), .ongoing)
+    }
+
+    func testSampledHashSeesTheMiddleAndTheEnd() {
+        let base = Data(repeating: 7, count: 10_000)
+        var end = base, middle = base
+        end[9_999] = 1
+        middle[5_001] = 1
+        XCTAssertEqual(base.sampledHash, Data(repeating: 7, count: 10_000).sampledHash)
+        XCTAssertNotEqual(base.sampledHash, end.sampledHash)
+        XCTAssertNotEqual(base.sampledHash, middle.sampledHash)
+        // Slices don't start at index 0.
+        XCTAssertEqual(base[100..<1100].sampledHash, Data(repeating: 7, count: 1000).sampledHash)
+    }
+
+    func testChangeFlagIsTakenOnce() {
+        let flag = ChangeFlag()
+        XCTAssertFalse(flag.lower())
+        flag.raise()
+        XCTAssertTrue(flag.lower())
+        XCTAssertFalse(flag.lower())
+    }
+
+    func testUnchangedTitleIsNotWrittenAgain() {
+        let manga = Manga(sourceId: "s", id: "1", title: "One")
+        let entry = LibraryEntry(manga: manga)
+        let stored = entry.mangaData
+        entry.update(with: manga)
+        XCTAssertEqual(entry.mangaData, stored)
+        var renamed = manga
+        renamed.title = "Two"
+        entry.update(with: renamed)
+        XCTAssertEqual(entry.title, "Two")
+        XCTAssertEqual(entry.manga.title, "Two")
+    }
+}

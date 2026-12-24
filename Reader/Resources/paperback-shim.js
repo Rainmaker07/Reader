@@ -37,7 +37,11 @@
   g.clearTimeout = (id) => { timers.delete(id); };
   g.setInterval = (fn, ms, ...args) => {
     const id = timerSeq++;
-    const tick = () => { if (!timers.has(id)) return; fn(...args); timers.set(id, tick); __native.timer(id, Math.max(1, Number(ms) || 1)); };
+    // Firing takes a timer out of the list, so it is put back first; `fn` may then clear it for good.
+    const tick = () => {
+      timers.set(id, tick);
+      try { fn(...args); } finally { if (timers.has(id)) __native.timer(id, Math.max(1, Number(ms) || 1)); }
+    };
     timers.set(id, tick);
     __native.timer(id, Math.max(1, Number(ms) || 1));
     return id;
@@ -80,6 +84,10 @@
     const bin = bytesToBinary(bytes);
     try { return decodeURIComponent(escape(bin)); } catch (e) { return bin; }
   };
+  // Text as its UTF-8 bytes, one character per byte.
+  const utf8Binary = (s) => { try { return unescape(encodeURIComponent(s)); } catch (e) { return s; } };
+  // A number that isn't a character stays as it was written.
+  const codePoint = (n, text) => (n <= 0x10ffff ? String.fromCodePoint(n) : text);
   const bytesToBinary = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return s; };
   const binaryToBytes = (s) => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255; return b; };
   if (typeof g.TextEncoder === 'undefined') {
@@ -99,13 +107,15 @@
 
   // ---------- URL / URLSearchParams (minimal) ----------
   if (typeof g.URLSearchParams === 'undefined') {
+    // Browsers leave text that isn't valid percent-encoding as it is.
+    const decodePart = (s) => { const t = s.replace(/\+/g, ' '); try { return decodeURIComponent(t); } catch (e) { return t; } };
     g.URLSearchParams = class {
       constructor(init) {
         this._p = [];
         if (typeof init === 'string') {
           init.replace(/^\?/, '').split('&').filter(Boolean).forEach((kv) => {
             const i = kv.indexOf('='); const k = i < 0 ? kv : kv.slice(0, i); const v = i < 0 ? '' : kv.slice(i + 1);
-            this._p.push([decodeURIComponent(k.replace(/\+/g, ' ')), decodeURIComponent(v.replace(/\+/g, ' '))]);
+            this._p.push([decodePart(k), decodePart(v)]);
           });
         } else if (Array.isArray(init)) { init.forEach(([k, v]) => this._p.push([String(k), String(v)])); }
         else if (init && typeof init === 'object') { Object.keys(init).forEach((k) => this._p.push([k, String(init[k])])); }
@@ -143,16 +153,29 @@
         this.port = m[5] ? m[5].slice(1) : '';
         // resolve dot segments
         const segs = []; (m[6] || '/').split('/').forEach((p, i, arr) => {
-          if (p === '..') segs.pop(); else if (p !== '.' && (p !== '' || i === 0 || i === arr.length - 1)) segs.push(p);
+          const last = i === arr.length - 1;
+          if (p === '..') { if (segs.length > 1) segs.pop(); if (last) segs.push(''); }
+          else if (p === '.') { if (last) segs.push(''); }
+          else segs.push(p); // empty ones too: an address can carry another one in its path
         });
         this.pathname = segs.join('/') || '/'; if (!this.pathname.startsWith('/')) this.pathname = '/' + this.pathname;
-        this.searchParams = new g.URLSearchParams(m[7] || ''); this.hash = m[8] || '';
+        this.search = m[7] || ''; this.hash = m[8] || '';
         this.username = ''; this.password = '';
       }
       get host() { return this.hostname + (this.port ? ':' + this.port : ''); }
       get origin() { return this.protocol + '//' + this.host; }
-      get search() { const q = this.searchParams.toString(); return q ? '?' + q : ''; }
-      set search(v) { this.searchParams = new g.URLSearchParams(v); }
+      // Until a parameter is changed the query stays exactly as written: some servers care how it is encoded.
+      get search() {
+        const q = this.searchParams.toString();
+        if (q === this._query) return this._written;
+        return q ? '?' + q : '';
+      }
+      set search(v) {
+        const text = String(v).replace(/^\?/, '');
+        this.searchParams = new g.URLSearchParams(text);
+        this._query = this.searchParams.toString();
+        this._written = text ? '?' + text.replace(/ /g, '%20') : '';
+      }
       get href() { return this.origin + this.pathname + this.search + this.hash; }
       toString() { return this.href; }
       toJSON() { return this.href; }
@@ -441,8 +464,8 @@
   g.Application = {
     isResourceLimited: false, filterAdultTitles: false, filterMatureTitles: false,
     decodeHTMLEntities: (str) => String(str)
-      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-      .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+      .replace(/&#x([0-9a-f]+);/gi, (all, h) => codePoint(parseInt(h, 16), all))
+      .replace(/&#(\d+);/g, (all, d) => codePoint(parseInt(d, 10), all))
       .replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
       .replace(/&nbsp;/g, '\u00a0').replace(/&amp;/g, '&'),
     sleep: (seconds) => new Promise((r) => g.setTimeout(r, seconds * 1000)),
@@ -469,7 +492,7 @@
     arrayBufferToUTF16String: (ab) => String.fromCharCode.apply(null, new Uint16Array(ab)),
     base64Encode: (v) => (typeof v === 'string' ? g.btoa(unescape(encodeURIComponent(v))) : g.btoa(bytesToBinary(new Uint8Array(v)))),
     base64Decode: (v) => (typeof v === 'string' ? decodeURIComponent(escape(g.atob(v))) : binaryToBytes(g.atob(bytesToBinary(new Uint8Array(v)))).buffer),
-    crypto_md5Hash: (v) => __native.md5(typeof v === 'string' ? v : bytesToBinary(new Uint8Array(v))),
+    crypto_md5Hash: (v) => __native.md5(typeof v === 'string' ? utf8Binary(v) : bytesToBinary(new Uint8Array(v))),
     getSecureState: (k) => getState('secure.' + k),
     setSecureState: (v, k) => setState('secure.' + k, v),
     getState: (k) => getState(k),

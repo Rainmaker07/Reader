@@ -61,7 +61,9 @@ final class LibraryEntry {
         return Manga(sourceId: sourceId, id: mangaId, title: title, coverURL: coverURLString.flatMap(URL.init(string:)))
     }
 
+    /// Only writes what changed: every write saves the database and redraws the library.
     func update(with manga: Manga) {
+        guard mangaData == nil || manga != self.manga || title != manga.title else { return }
         title = manga.title
         coverURLString = manga.coverURL?.absoluteString
         mangaData = try? JSONEncoder().encode(manga)
@@ -96,7 +98,7 @@ final class ChapterProgress {
         mangaTitle = manga.title
         chapterTitle = chapter.displayTitle
         coverURLString = manga.coverURL?.absoluteString
-        mangaData = encoded ?? (try? JSONEncoder().encode(manga))
+        mangaData = encoded ?? Self.encoded(manga)
         chapterData = try? JSONEncoder().encode(chapter)
         page = 0
         pageCount = 0
@@ -120,6 +122,13 @@ final class ChapterProgress {
         pageCount = record.pageCount
         completed = record.completed
         updatedAt = record.updatedAt
+    }
+
+    /// The title without its description, which every chapter read would otherwise store again.
+    static func encoded(_ manga: Manga) -> Data? {
+        var slim = manga
+        slim.summary = nil
+        return try? JSONEncoder().encode(slim)
     }
 
     var manga: Manga? { mangaData.flatMap { MangaCoder.decode($0) } }
