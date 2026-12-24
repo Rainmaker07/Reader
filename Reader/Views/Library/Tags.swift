@@ -69,7 +69,7 @@ struct EntryTagsSheet: View {
                         }
                     }
                 } header: {
-                    Text(entry.title).lineLimit(1)
+                    Text(entry.displayTitle).lineLimit(1)
                 }
 
                 Section("New Tag") {

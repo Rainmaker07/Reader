@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.1]
+
+### Added
+- Rename a title in the library: touch and hold it and choose "Rename…". The source's own name can be restored from the same place.
+
 ## [0.6.0]
 
 ### Added

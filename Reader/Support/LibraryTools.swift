@@ -45,7 +45,7 @@ enum LibraryUpdater {
             return
         }
         let gained = entry.lastChapterCount > 0 ? max(0, chapters.count - entry.lastChapterCount) : 0
-        if gained > 0 { summary.updated.append((entry.title, gained)) }
+        if gained > 0 { summary.updated.append((entry.displayTitle, gained)) }
         entry.lastChapterCount = chapters.count
         // Read now, not at the start: chapters may have been read during the refresh.
         entry.unreadCount = unread(chapters, read: readIds(context, mangaKey: entry.key)[entry.key] ?? [])
@@ -216,6 +216,7 @@ struct Backup: Codable {
         var lastChapterCount: Int
         var unreadCount: Int
         var lastCheckedAt: Date?
+        var customTitle: String?
     }
 
     struct Category: Codable {
@@ -274,7 +275,8 @@ enum BackupManager {
         backup.entries = ((try? context.fetch(FetchDescriptor<LibraryEntry>())) ?? []).map {
             .init(key: $0.key, sourceId: $0.sourceId, mangaId: $0.mangaId, title: $0.title, coverURLString: $0.coverURLString,
                   mangaData: $0.mangaData, addedAt: $0.addedAt, lastReadAt: $0.lastReadAt, categoryIds: $0.categoryIds,
-                  lastChapterCount: $0.lastChapterCount, unreadCount: $0.unreadCount, lastCheckedAt: $0.lastCheckedAt)
+                  lastChapterCount: $0.lastChapterCount, unreadCount: $0.unreadCount, lastCheckedAt: $0.lastCheckedAt,
+                  customTitle: $0.customTitle)
         }
         backup.categories = ((try? context.fetch(FetchDescriptor<LibraryCategory>())) ?? []).map {
             .init(id: $0.id, name: $0.name, order: $0.order, colorName: $0.colorName)
@@ -326,6 +328,7 @@ enum BackupManager {
         for item in backup.entries {
             if let entry = existingEntries[item.key] {
                 entry.categoryIds = Array(Set(entry.categoryIds + item.categoryIds))
+                if entry.customTitle == nil { entry.customTitle = item.customTitle }
                 if let read = item.lastReadAt, read > (entry.lastReadAt ?? .distantPast) { entry.lastReadAt = read }
                 continue
             }

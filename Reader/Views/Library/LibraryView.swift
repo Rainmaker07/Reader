@@ -20,6 +20,8 @@ struct LibraryView: View {
     @State private var updating = false
     @State private var managingShelves = false
     @State private var tagging: LibraryEntry?
+    @State private var renaming: LibraryEntry?
+    @State private var newTitle = ""
 
     enum LibrarySort: String, CaseIterable, Identifiable {
         case recentlyAdded, recentlyRead, title, unread
@@ -59,12 +61,15 @@ struct LibraryView: View {
         if unreadOnly { list = list.filter { $0.unreadCount > 0 } }
         if !query.isEmpty {
             let tagIds = Set(categories.filter { $0.name.localizedCaseInsensitiveContains(query) }.map(\.id))
-            list = list.filter { $0.title.localizedCaseInsensitiveContains(query) || !tagIds.isDisjoint(with: $0.categoryIds) }
+            list = list.filter {
+                $0.displayTitle.localizedCaseInsensitiveContains(query) || $0.title.localizedCaseInsensitiveContains(query)
+                    || !tagIds.isDisjoint(with: $0.categoryIds)
+            }
         }
         switch sort {
         case .recentlyAdded: return list
         case .recentlyRead: return list.sorted { ($0.lastReadAt ?? .distantPast) > ($1.lastReadAt ?? .distantPast) }
-        case .title: return list.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .title: return list.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
         case .unread: return list.sorted { $0.unreadCount > $1.unreadCount }
         }
     }
@@ -107,7 +112,7 @@ struct LibraryView: View {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(items) { entry in
                             NavigationLink(value: entry.manga) {
-                                CoverCard(title: entry.title, coverURL: entry.coverURLString.flatMap(URL.init(string:)),
+                                CoverCard(title: entry.displayTitle, coverURL: entry.coverURLString.flatMap(URL.init(string:)),
                                           sourceId: entry.sourceId, badge: entry.unreadCount, saved: entry.manga)
                             }
                             .buttonStyle(.plain)
@@ -157,6 +162,16 @@ struct LibraryView: View {
         .sheet(item: $tagging) { entry in
             EntryTagsSheet(entry: entry)
         }
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Title", text: $newTitle)
+            Button("Save") { renaming?.rename(to: newTitle) }
+            if renaming?.customTitle != nil {
+                Button("Use Original Title") { renaming?.customTitle = nil }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The new name is only used in your library.")
+        }
         .alert("Library", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
         } message: {
@@ -196,6 +211,10 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func contextMenu(for entry: LibraryEntry) -> some View {
+        Button("Rename…", systemImage: "pencil") {
+            newTitle = entry.displayTitle
+            renaming = entry
+        }
         Button("Tags…", systemImage: "tag") { tagging = entry }
         if !categories.isEmpty {
             Menu("Tags", systemImage: "tag") {

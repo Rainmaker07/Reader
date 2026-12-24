@@ -330,3 +330,15 @@ final class CoverStoreTests: XCTestCase {
         XCTAssertNil(CoverStore.load(key))
     }
 }
+
+final class RenameTests: XCTestCase {
+    func testRenameKeepsTheSourceTitle() {
+        let entry = LibraryEntry(manga: Manga(sourceId: "s", id: "1", title: "Original", coverURL: nil))
+        entry.rename(to: "  Mine ")
+        XCTAssertEqual(entry.displayTitle, "Mine")
+        XCTAssertEqual(entry.title, "Original")
+        entry.rename(to: "")
+        XCTAssertNil(entry.customTitle)
+        XCTAssertEqual(entry.displayTitle, "Original")
+    }
+}

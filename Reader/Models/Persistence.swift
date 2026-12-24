@@ -17,6 +17,17 @@ final class LibraryEntry {
     /// Ids of the `LibraryCategory` rows this title belongs to.
     var categoryIds: [String] = []
     var lastCheckedAt: Date?
+    /// The name given in the library. Kept apart from `title`, which follows the source.
+    var customTitle: String?
+
+    /// What the library calls this title.
+    var displayTitle: String { customTitle ?? title }
+
+    /// An empty name, or the source's own, goes back to following the source.
+    func rename(to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        customTitle = name.isEmpty || name == title ? nil : name
+    }
 
     init(manga: Manga) {
         key = manga.key
@@ -42,6 +53,7 @@ final class LibraryEntry {
         unreadCount = record.unreadCount
         categoryIds = record.categoryIds
         lastCheckedAt = record.lastCheckedAt
+        customTitle = record.customTitle
     }
 
     var manga: Manga {
