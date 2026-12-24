@@ -6,6 +6,7 @@ struct ReaderView: View {
     @Environment(\.modelContext) private var context
     @Environment(SourceManager.self) private var manager
     @AppStorage("reader.mode") private var defaultMode: ReadingMode = .rightToLeft
+    @AppStorage("reader.useSourceMode") private var useSourceMode = true
     @AppStorage("reader.keepAwake") private var keepAwake = true
 
     let session: ReaderSession
@@ -33,7 +34,7 @@ struct ReaderView: View {
         _pendingStart = State(initialValue: session.startPage)
     }
 
-    private var activeMode: ReadingMode { mode ?? session.manga.viewer ?? defaultMode }
+    private var activeMode: ReadingMode { mode ?? (useSourceMode ? session.manga.viewer : nil) ?? defaultMode }
     private var chapterIndex: Int? { session.chapters.firstIndex { $0.id == chapter.id } }
     /// Chapters are listed newest first, so the "next" chapter has a lower index.
     private var nextChapter: Chapter? { chapterIndex.flatMap { $0 > 0 ? session.chapters[$0 - 1] : nil } }

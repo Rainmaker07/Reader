@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.2]
+
+### Added
+- Settings › Reading › "Let Sources Choose the Mode": turn it off to open every title in your default reading mode, even when its source marks it as vertical or webtoon.
+
 ## [0.6.1]
 
 ### Added

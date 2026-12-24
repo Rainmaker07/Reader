@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @AppStorage("reader.mode") private var readerMode: ReadingMode = .rightToLeft
+    @AppStorage("reader.useSourceMode") private var useSourceMode = true
     @AppStorage("reader.keepAwake") private var keepAwake = true
     @AppStorage("content.showAdult") private var showAdult = false
     @AppStorage(ContentAccess.hideInLibraryKey) private var hideAdultInLibrary = false
@@ -29,12 +30,17 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Reading") {
+            Section {
                 Picker("Default Mode", selection: $readerMode) {
                     ForEach(ReadingMode.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
                 }
+                Toggle("Let Sources Choose the Mode", isOn: $useSourceMode)
                 Toggle("Keep Screen Awake", isOn: $keepAwake)
                 Toggle("Open Keyboard in Search", isOn: $searchKeyboard)
+            } header: {
+                Text("Reading")
+            } footer: {
+                Text("Some sources mark a title as vertical or webtoon, which then replaces your default mode. Turn this off to always use your default.")
             }
 
             Section {
