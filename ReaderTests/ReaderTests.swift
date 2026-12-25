@@ -415,4 +415,19 @@ final class ReviewTests: XCTestCase {
         XCTAssertEqual(entry.title, "Two")
         XCTAssertEqual(entry.manga.title, "Two")
     }
+
+    func testWebtoonsAlwaysScroll() {
+        var manga = Manga(sourceId: "s", id: "1", title: "One")
+        XCTAssertEqual(manga.readingMode(default: .rightToLeft, sourceChooses: false), .rightToLeft)
+        manga.viewer = .vertical
+        XCTAssertEqual(manga.readingMode(default: .rightToLeft, sourceChooses: false), .rightToLeft)
+        XCTAssertEqual(manga.readingMode(default: .rightToLeft, sourceChooses: true), .vertical)
+        manga.viewer = .webtoon
+        XCTAssertEqual(manga.readingMode(default: .rightToLeft, sourceChooses: false), .webtoon)
+        manga.viewer = nil
+        manga.tags = ["Action", "Long Strip"]
+        XCTAssertEqual(manga.readingMode(default: .rightToLeft, sourceChooses: false), .webtoon)
+        manga.viewer = .leftToRight
+        XCTAssertEqual(manga.readingMode(default: .rightToLeft, sourceChooses: true), .leftToRight)
+    }
 }

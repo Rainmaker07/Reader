@@ -40,7 +40,7 @@ struct SettingsView: View {
             } header: {
                 Text("Reading")
             } footer: {
-                Text("Some sources mark a title as vertical or webtoon, which then replaces your default mode. Turn this off to always use your default.")
+                Text("Some sources set a direction for a title, which then replaces your default mode. Turn this off to use your default instead. Webtoons always scroll from top to bottom.")
             }
 
             Section {

@@ -34,7 +34,9 @@ struct ReaderView: View {
         _pendingStart = State(initialValue: session.startPage)
     }
 
-    private var activeMode: ReadingMode { mode ?? (useSourceMode ? session.manga.viewer : nil) ?? defaultMode }
+    private var activeMode: ReadingMode { 
+        mode ?? session.manga.readingMode(default: defaultMode, sourceChooses: useSourceMode)
+    }
     private var chapterIndex: Int? { session.chapters.firstIndex { $0.id == chapter.id } }
     /// Chapters are listed newest first, so the "next" chapter has a lower index.
     private var nextChapter: Chapter? { chapterIndex.flatMap { $0 > 0 ? session.chapters[$0 - 1] : nil } }

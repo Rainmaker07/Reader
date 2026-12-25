@@ -125,6 +125,27 @@ enum ReadingMode: String, Codable, CaseIterable, Identifiable, Sendable {
     var isPaged: Bool { self == .rightToLeft || self == .leftToRight || self == .vertical }
 }
 
+extension Manga {
+    private static let webtoonTags = ["webtoon", "long strip", "manhwa", "manhua"]
+
+    /// Drawn as one long strip. Told by the source, or by the tags when the source says nothing about left or right.
+    var isWebtoon: Bool {
+        switch viewer {
+        case .webtoon: true
+        case .rightToLeft, .leftToRight: false
+        case .vertical, nil: tags.contains { tag in
+            Self.webtoonTags.contains { tag.localizedCaseInsensitiveContains($0) }
+        }
+        }
+    }
+
+    /// How this title opens. A webtoon always scrolls from top to bottom, whatever the settings say.
+    func readingMode(default fallback: ReadingMode, sourceChooses: Bool) -> ReadingMode {
+        if isWebtoon { return .webtoon }
+        return (sourceChooses ? viewer : nil) ?? fallback
+    }
+}
+
 extension Double {
     var cleanNumber: String {
         // `Int(exactly:)` also covers the huge or non-finite numbers a broken source can send.

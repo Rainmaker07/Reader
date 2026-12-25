@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.1]
+
+### Changed
+- Webtoons always scroll from top to bottom, whatever the default reading mode is and even when "Let Sources Choose the Mode" is off. Titles tagged webtoon, long strip, manhwa or manhua count too, unless their source sets a left or right direction. The mode can still be changed in the reader.
+
 ## [0.7.0]
 
 A second review of the whole app for bugs and slow spots.
