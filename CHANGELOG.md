@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.0]
+
+### Added
+- Translate Korean to English in the reader with the translate button at the top. Text is read and translated on the device with Apple's text recognition and translation, without Apple Intelligence or an outside service. iOS asks once to download the two languages.
+- Tap a translated bubble to see the original, and again for the translation. The next pages are translated while you read, and translated pages are kept (sealed when the library is encrypted).
+
 ## [0.7.1]
 
 ### Changed

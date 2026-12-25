@@ -10,6 +10,7 @@ A native iOS manga reader in SwiftUI. Its layout follows Paperback (Library, Bro
 - **Paperback extensions** (JavaScriptCore): 0.6 `paperback-extensions-common`, 0.8 `@paperback/types` and 1.0 `Application.*`, with their settings.
 - **Aidoku extensions** (WebAssembly via WasmKit): the original API and the 2025 `aidoku-rs` API, with home pages, filters and settings.
 - **Reader:** right-to-left, left-to-right, vertical and webtoon modes, zoom, tap zones, and one chapter flowing into the next.
+- **Translation** from Korean to English on the page, done on the device with Apple's text recognition and translation.
 - **Library:** tags, renaming, covers kept on the device, refresh with notifications, history and reading progress.
 - **Downloads** for offline reading, and backups that can be protected with a password.
 - **App lock** with passcode and Face ID, and an encrypted library.

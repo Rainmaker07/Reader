@@ -110,6 +110,7 @@ struct SettingsView: View {
                         HTTP.session.configuration.urlCache?.removeAllCachedResponses()
                         try? FileManager.default.removeItem(at: LocalSource.coverCache)
                         CoverStore.removeAll()
+                        TranslationStore.removeAll()
                         cacheCleared = true
                     }
                 }

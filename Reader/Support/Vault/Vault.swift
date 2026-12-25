@@ -494,6 +494,7 @@ final class Vault {
         wipeCaches()
         ChapterCache.removeAll()
         CoverStore.removeAll()
+        TranslationStore.removeAll()
         Task { await DownloadManager.shared.reseal(encrypt: true) }
         return nil
     }
@@ -527,6 +528,7 @@ final class Vault {
         await DownloadManager.shared.reseal(encrypt: false)
         ChapterCache.removeAll()
         CoverStore.removeAll()
+        TranslationStore.removeAll()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         pending?.cancel()
@@ -568,6 +570,7 @@ final class Vault {
         HTTP.session.configuration.urlCache?.removeAllCachedResponses()
         MangaCoder.clear()
         CoverStore.forgetPictures()
+        TranslationStore.forget()
         try? FileManager.default.removeItem(at: LocalSource.coverCache)
         Task {
             await SearchCache.shared.clear()

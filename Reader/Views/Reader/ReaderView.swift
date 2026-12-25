@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import Translation
 
 struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
@@ -27,6 +28,10 @@ struct ReaderView: View {
     @State private var lastTouched = Date.distantPast
     /// Finished chapters whose download goes once the reader has moved on.
     @State private var finished: Set<String> = []
+    /// Set while Korean text is being translated. Changing it makes the system hand out a new session.
+    @State private var translation: TranslationSession.Configuration?
+    @State private var translateAhead: Task<Void, Never>?
+    private let translator = PageTranslator.shared
 
     init(session: ReaderSession) {
         self.session = session
@@ -34,7 +39,7 @@ struct ReaderView: View {
         _pendingStart = State(initialValue: session.startPage)
     }
 
-    private var activeMode: ReadingMode { 
+    private var activeMode: ReadingMode {
         mode ?? session.manga.readingMode(default: defaultMode, sourceChooses: useSourceMode)
     }
     private var chapterIndex: Int? { session.chapters.firstIndex { $0.id == chapter.id } }
@@ -49,7 +54,7 @@ struct ReaderView: View {
                 Color.black.ignoresSafeArea()
                 content(size: geo.size)
                     .ignoresSafeArea()
-                    .onTapGesture(coordinateSpace: .local) { location in
+                    .onTapGesture(coordinateSpace: .global) { location in
                         handleTap(at: location, width: geo.size.width)
                     }
             }
@@ -61,18 +66,30 @@ struct ReaderView: View {
         .persistentSystemOverlays(overlay ? .automatic : .hidden)
         .preferredColorScheme(.dark)
         .task(id: chapter.id) { await loadChapter() }
+        .translationTask(translation) { session in await translator.serve(session) }
+        .alert("Translation", isPresented: Binding(get: { translator.problem != nil }, set: { if !$0 { translator.problem = nil } }),
+               presenting: translator.problem) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { Text($0) }
+        .onChange(of: translator.problem) { _, problem in if problem != nil { setTranslating(false) } }
         .onChange(of: current) { _, newValue in
             // While a new chapter's pages are being laid out there is no position yet, which isn't page 1.
             guard let index = newValue, !pages.isEmpty else { return }
             saveProgress(index)
             prefetch(from: index + 1)
+            translatePages(from: index + 1)
             if index >= pages.count - 4 { preloadNextChapter() }
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = keepAwake }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = keepAwake
+            if translation == nil, translator.titles.contains(session.manga.key) { setTranslating(true) }
+        }
         .onChange(of: keepAwake) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             deleteFinished()
+            translateAhead?.cancel()
+            translator.stop()
             Task { await ImageLoader.shared.cancelPrefetch() }
         }
     }
@@ -123,7 +140,8 @@ struct ReaderView: View {
     @ViewBuilder
     private func pageViews(size: CGSize, zoomable: Bool) -> some View {
         ForEach(pages.indices, id: \.self) { index in
-            PageView(page: pages[index], index: index, headers: headers, zoomable: zoomable, fit: true)
+            PageView(page: pages[index], index: index, headers: headers, zoomable: zoomable, fit: true,
+                     translating: translation != nil ? session.manga : nil)
                 .frame(width: size.width, height: size.height)
                 .environment(\.layoutDirection, .leftToRight)
                 .id(index)
@@ -138,7 +156,8 @@ struct ReaderView: View {
         ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(pages.indices, id: \.self) { index in
-                    PageView(page: pages[index], index: index, headers: headers, zoomable: false, fit: false)
+                    PageView(page: pages[index], index: index, headers: headers, zoomable: false, fit: false,
+                             translating: translation != nil ? session.manga : nil)
                         .frame(width: size.width)
                         .id(index)
                 }
@@ -199,6 +218,19 @@ struct ReaderView: View {
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
                 .glassEffect(.regular, in: .capsule)
+
+                Button {
+                    setTranslating(translation == nil)
+                } label: {
+                    Image(systemName: "translate").font(.body.weight(.semibold)).frame(width: 22, height: 22)
+                        .foregroundStyle(translation != nil ? Color.accentColor : Color.primary)
+                        .symbolEffect(.pulse, isActive: translation != nil && translator.working > 0)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .accessibilityLabel("Translate Korean to English")
+                .accessibilityAddTraits(translation != nil ? .isSelected : [])
 
                 Menu {
                     Picker("Reading Mode", selection: Binding(get: { activeMode }, set: { mode = $0 })) {
@@ -276,7 +308,31 @@ struct ReaderView: View {
 
     // MARK: Behaviour
 
+    private func setTranslating(_ on: Bool) {
+        translateAhead?.cancel()
+        if on {
+            translator.titles.insert(session.manga.key)
+            translator.start()
+            translation = PageTranslator.configuration
+            translatePages(from: (current ?? 0) + 1)
+        } else {
+            translator.titles.remove(session.manga.key)
+            translator.stop()
+            translation = nil
+        }
+    }
+
+    /// Translates the next pages while this one is being read.
+    private func translatePages(from index: Int) {
+        guard translation != nil, index < pages.count else { return }
+        translateAhead?.cancel()
+        let upcoming = Array(pages[index...].prefix(ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 3))
+        let headers = headers, manga = session.manga
+        translateAhead = Task { await translator.translateAhead(upcoming, headers: headers, manga: manga) }
+    }
+
     private func handleTap(at location: CGPoint, width: CGFloat) {
+        if translation != nil, BubbleLayer.toggleBubble(at: location) { return }
         guard activeMode.isPaged, !pages.isEmpty else {
             overlay.toggle()
             return
@@ -359,6 +415,7 @@ struct ReaderView: View {
         loading = false
         saveProgress(start)
         prefetch(from: start + 1)
+        translatePages(from: start + 1)
         if start >= loaded.count - 4 { preloadNextChapter() }
     }
 
@@ -431,29 +488,44 @@ struct PageView: View {
     let headers: [String: String]
     let zoomable: Bool
     let fit: Bool
+    /// The title, while its pages are being translated.
+    let translating: Manga?
 
     @State private var image: UIImage?
+    @State private var bubbles: [TranslatedBubble] = []
     @State private var failed: String?
 
-    init(page: Page, index: Int, headers: [String: String], zoomable: Bool, fit: Bool) {
+    init(page: Page, index: Int, headers: [String: String], zoomable: Bool, fit: Bool, translating: Manga? = nil) {
         self.page = page
         self.index = index
         self.headers = headers
         self.zoomable = zoomable
         self.fit = fit
+        self.translating = translating
         // A page that was prefetched shows on the first frame, with no spinner.
         _image = State(initialValue: ImageLoader.shared.cachedImage(for: page))
+        if translating != nil { _bubbles = State(initialValue: TranslationStore.peek(ImageLoader.cacheKey(page)) ?? []) }
     }
+
+    private struct TranslationKey: Equatable {
+        var page: Page
+        var ready: Bool
+    }
+
+    private var shownBubbles: [TranslatedBubble] { translating == nil ? [] : bubbles }
 
     var body: some View {
         Group {
             if let image {
                 if zoomable {
-                    ZoomableImage(image: image)
+                    ZoomableImage(image: image, bubbles: shownBubbles)
                 } else {
                     Image(uiImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
+                        .overlay {
+                            if !shownBubbles.isEmpty { BubbleOverlay(bubbles: shownBubbles, imageSize: image.size) }
+                        }
                 }
             } else if let failed {
                 VStack(spacing: 12) {
@@ -475,6 +547,7 @@ struct PageView: View {
             }
         }
         .task(id: page) { await load() }
+        .task(id: TranslationKey(page: page, ready: translating != nil && image != nil)) { await translate() }
         .onAppear { if image == nil { image = ImageLoader.shared.cachedImage(for: page) } }
         // Off-screen pages give their pixels back; they come back from the cache when scrolled to again.
         .onDisappear { image = nil }
@@ -485,6 +558,13 @@ struct PageView: View {
             ProgressView().tint(.white)
             Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.5))
         }
+    }
+
+    private func translate() async {
+        guard let translating, let image else { return }
+        // Trouble is reported once, by the reader, not on every page.
+        guard let found = try? await PageTranslator.shared.bubbles(for: page, image: image, manga: translating) else { return }
+        if !Task.isCancelled { bubbles = found }
     }
 
     private func load() async {
@@ -504,17 +584,19 @@ struct PageView: View {
 /// UIScrollView-backed pinch/double-tap zoom. At 1× it lets swipes through to the pager.
 struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
+    var bubbles: [TranslatedBubble] = []
 
     func makeUIView(context: Context) -> ZoomView {
         ZoomView()
     }
 
     func updateUIView(_ view: ZoomView, context: Context) {
-        view.display(image)
+        view.display(image, bubbles: bubbles)
     }
 
     final class ZoomView: UIScrollView, UIScrollViewDelegate {
         private let imageView = UIImageView()
+        private let bubbleLayer = BubbleLayer()
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -527,6 +609,8 @@ struct ZoomableImage: UIViewRepresentable {
             backgroundColor = .clear
             imageView.contentMode = .scaleAspectFit
             addSubview(imageView)
+            // Inside the picture, so it zooms along.
+            imageView.addSubview(bubbleLayer)
             let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
             doubleTap.numberOfTapsRequired = 2
             addGestureRecognizer(doubleTap)
@@ -534,7 +618,8 @@ struct ZoomableImage: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func display(_ image: UIImage) {
+        func display(_ image: UIImage, bubbles: [TranslatedBubble]) {
+            bubbleLayer.display(bubbles, imageSize: image.size)
             if imageView.image !== image {
                 imageView.image = image
                 zoomScale = 1
@@ -546,6 +631,7 @@ struct ZoomableImage: UIViewRepresentable {
             super.layoutSubviews()
             if zoomScale == 1 {
                 imageView.frame = bounds
+                bubbleLayer.frame = imageView.bounds
                 contentSize = bounds.size
             }
         }

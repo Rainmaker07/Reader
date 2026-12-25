@@ -431,3 +431,58 @@ final class ReviewTests: XCTestCase {
         XCTAssertEqual(manga.readingMode(default: .rightToLeft, sourceChooses: true), .leftToRight)
     }
 }
+
+final class TranslationTests: XCTestCase {
+    private func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> TextLine {
+        TextLine(text: text, box: CGRect(x: x, y: y, width: width, height: height))
+    }
+
+    func testLinesAreGroupedIntoBubbles() {
+        let groups = BubbleLayout.groups([
+            line("second", 110, 135, 100, 30), line("other bubble", 100, 400, 100, 30), line("first", 100, 100, 120, 30),
+            line("first, continued", 225, 102, 60, 28), line("beside", 500, 100, 100, 30), line("SOUND", 100, 170, 300, 90),
+        ])
+        XCTAssertEqual(groups.map { $0.map(\.text) },
+                       [["first", "first, continued", "second"], ["beside"], ["SOUND"], ["other bubble"]])
+    }
+
+    func testStripsAreReadInOverlappingPieces() {
+        XCTAssertEqual(BubbleLayout.tiles(width: 800, height: 1200).count, 1)
+        let tiles = BubbleLayout.tiles(width: 800, height: 8000)
+        XCTAssertEqual(tiles.first?.minY, 0)
+        XCTAssertEqual(tiles.last?.maxY, 8000)
+        for (a, b) in zip(tiles, tiles.dropFirst()) { XCTAssertEqual(a.maxY - b.minY, 200) }
+        XCTAssertEqual(BubbleLayout.unique([line("a", 10, 10, 100, 20), line("a", 11, 10, 100, 21), line("b", 10, 40, 100, 20)]).count, 2)
+    }
+
+    func testEnglishFitsItsBubble() {
+        let page = CGRect(x: 0, y: 0, width: 390, height: 800), box = CGRect(x: 100, y: 100, width: 120, height: 60)
+        let (frame, size) = BubbleLayer.fit("What are you doing here at this hour?", in: box, inside: page, largest: 20)
+        XCTAssertGreaterThanOrEqual(size, 9)
+        XCTAssertLessThanOrEqual(size, 20)
+        XCTAssertTrue(page.contains(frame))
+    }
+
+    /// Draws a strip with two Korean bubbles and reads it back.
+    func testKoreanIsReadFromAStrip() async throws {
+        let size = CGSize(width: 800, height: 3000)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let style: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 40), .foregroundColor: UIColor.black]
+            ("안녕하세요" as NSString).draw(at: CGPoint(x: 200, y: 300), withAttributes: style)
+            ("오늘 날씨가" as NSString).draw(at: CGPoint(x: 200, y: 2400), withAttributes: style)
+            ("정말 좋네요" as NSString).draw(at: CGPoint(x: 200, y: 2455), withAttributes: style)
+        }
+        let found: [PageTextReader.Bubble]
+        do { found = try await PageTextReader.bubbles(in: image) } catch { throw XCTSkip("No text recognition here: \(error)") }
+        print("RECOGNISED", found.map { "\($0.text) \($0.box)" })
+        try XCTSkipIf(found.isEmpty, "The simulator has no Korean text recognition")
+        XCTAssertEqual(found.count, 2)
+        XCTAssertEqual(found.first?.text, "안녕하세요")
+        XCTAssertEqual(found.first?.background.first ?? 0, 1, accuracy: 0.05)
+        XCTAssertEqual(Double(found.last?.box.midY ?? 0), 0.82, accuracy: 0.03)
+    }
+}
