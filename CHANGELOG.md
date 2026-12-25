@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.9.0]
+
+### Added
+- Favorite chapters, with their own tab. Touch and hold a chapter, or use the menu in the reader, to add it, and give it tags on the spot. The Favorites tab groups them by manga or by tag and can be searched. Tap one to read it.
+- Favorites are part of backups and are sealed with an encrypted library.
+
+### Changed
+- Search is part of Browse now: its search field looks through all sources at once. The tabs are Library, Browse, Favorites, History and Settings.
+- The setting that hides restricted titles from the library covers Favorites too.
+- Tags used only by favorite chapters don't take up space in the library's tag row.
+
 ## [0.8.0]
 
 ### Added

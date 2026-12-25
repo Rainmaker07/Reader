@@ -7,6 +7,7 @@ struct LibraryView: View {
     @Environment(SourceManager.self) private var sources
     @Query(sort: \LibraryEntry.addedAt, order: .reverse) private var allEntries: [LibraryEntry]
     @Query(sort: \LibraryCategory.order) private var allCategories: [LibraryCategory]
+    @Query private var favorites: [FavoriteChapter]
     private let access = ContentAccess.shared
     @AppStorage("library.sort") private var sort: LibrarySort = .recentlyAdded
     @AppStorage("library.category") private var selectedCategory = ""
@@ -43,6 +44,8 @@ struct LibraryView: View {
         var entries: [LibraryEntry]
         /// Tags, without those that only hold hidden titles.
         var categories: [LibraryCategory]
+        /// Tags a title can be given: also those only favorite chapters use, which get no chip here.
+        var assignable: [LibraryCategory]
         /// How many of the titles have each tag.
         var counts: [String: Int]
         var activeCategory: LibraryCategory?
@@ -64,7 +67,10 @@ struct LibraryView: View {
             // Empty tags stay, unless this is the restricted profile.
             categories = categories.filter { counts[$0.id] != nil || (!access.restricted && all[$0.id] == nil) }
         }
-        return Shelf(entries: entries, categories: categories, counts: counts,
+        let assignable = categories
+        let usedByFavorites = Set(favorites.flatMap(\.categoryIds))
+        categories = categories.filter { counts[$0.id] != nil || !usedByFavorites.contains($0.id) }
+        return Shelf(entries: entries, categories: categories, assignable: assignable, counts: counts,
                      activeCategory: categories.first { $0.id == selectedCategory })
     }
 
@@ -131,7 +137,7 @@ struct LibraryView: View {
                                           sourceId: entry.sourceId, badge: entry.unreadCount, saved: manga)
                             }
                             .buttonStyle(.plain)
-                            .contextMenu { contextMenu(for: entry, categories: shelf.categories) }
+                            .contextMenu { contextMenu(for: entry, categories: shelf.assignable) }
                         }
                     }
                     .padding(.horizontal)

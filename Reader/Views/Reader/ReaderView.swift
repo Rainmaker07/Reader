@@ -12,6 +12,8 @@ struct ReaderView: View {
 
     let session: ReaderSession
 
+    @Query private var favorites: [FavoriteChapter]
+    @State private var taggingFavorite: FavoriteChapter?
     @State private var chapter: Chapter
     @State private var pages: [Page] = []
     @State private var current: Int? = 0
@@ -35,6 +37,8 @@ struct ReaderView: View {
 
     init(session: ReaderSession) {
         self.session = session
+        let key = session.manga.key
+        _favorites = Query(filter: #Predicate<FavoriteChapter> { $0.mangaKey == key })
         _chapter = State(initialValue: session.chapter)
         _pendingStart = State(initialValue: session.startPage)
     }
@@ -66,6 +70,7 @@ struct ReaderView: View {
         .persistentSystemOverlays(overlay ? .automatic : .hidden)
         .preferredColorScheme(.dark)
         .task(id: chapter.id) { await loadChapter() }
+        .sheet(item: $taggingFavorite) { EntryTagsSheet(entry: $0) }
         .translationTask(translation) { session in await translator.serve(session) }
         .alert("Translation", isPresented: Binding(get: { translator.problem != nil }, set: { if !$0 { translator.problem = nil } }),
                presenting: translator.problem) { _ in
@@ -233,6 +238,7 @@ struct ReaderView: View {
                 .accessibilityAddTraits(translation != nil ? .isSelected : [])
 
                 Menu {
+                    favoriteButtons
                     Picker("Reading Mode", selection: Binding(get: { activeMode }, set: { mode = $0 })) {
                         ForEach(ReadingMode.allCases) { m in
                             Label(m.label, systemImage: m.symbol).tag(m)
@@ -240,7 +246,7 @@ struct ReaderView: View {
                     }
                     Toggle("Keep Screen Awake", isOn: $keepAwake)
                 } label: {
-                    Image(systemName: "textformat.size").font(.body.weight(.semibold)).frame(width: 22, height: 22)
+                    Image(systemName: "ellipsis").font(.body.weight(.semibold)).frame(width: 22, height: 22)
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
@@ -249,6 +255,20 @@ struct ReaderView: View {
         }
         .padding(.horizontal)
         .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private var favoriteButtons: some View {
+        if let favorite = favorites.first(where: { $0.chapterId == chapter.id }) {
+            Button("Favorite Tags…", systemImage: "tag") { taggingFavorite = favorite }
+            Button("Remove from Favorites", systemImage: "heart.slash") { context.delete(favorite) }
+        } else {
+            Button("Add Chapter to Favorites", systemImage: "heart") {
+                let favorite = FavoriteChapter(manga: session.manga, chapter: chapter)
+                context.insert(favorite)
+                taggingFavorite = favorite
+            }
+        }
     }
 
     private var bottomBar: some View {

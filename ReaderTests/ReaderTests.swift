@@ -1,3 +1,4 @@
+import SwiftData
 import XCTest
 @testable import Reader
 
@@ -484,5 +485,59 @@ final class TranslationTests: XCTestCase {
         XCTAssertEqual(found.first?.text, "안녕하세요")
         XCTAssertEqual(found.first?.background.first ?? 0, 1, accuracy: 0.05)
         XCTAssertEqual(Double(found.last?.box.midY ?? 0), 0.82, accuracy: 0.03)
+    }
+}
+
+final class FavoritesTests: XCTestCase {
+    private func favorite(_ manga: String, _ number: Double, tags: [String] = [], nsfw: Bool = false) -> FavoriteChapter {
+        let favorite = FavoriteChapter(manga: Manga(sourceId: "s", id: manga, title: manga, isNSFW: nsfw),
+                                       chapter: Chapter(id: "\(number)", number: number))
+        favorite.categoryIds = tags
+        return favorite
+    }
+
+    @MainActor
+    func testGrouping() {
+        let all = [favorite("B", 10, tags: ["fun"]), favorite("A", 1), favorite("B", 2, tags: ["fun", "sad"]), favorite("C", 1, tags: ["deleted"])]
+        let manga = FavoriteGroup.make(all, by: .manga, names: ["s|A": "Z"], tagOrder: [])
+        XCTAssertEqual(manga.map(\.title), ["B", "C", "Z"])
+        XCTAssertEqual(manga[0].items.map(\.chapterId), ["2.0", "10.0"])
+        let tags = FavoriteGroup.make(all, by: .tag, names: [:], tagOrder: ["sad", "fun", "empty"], tagNames: ["sad": "Sad", "fun": "Fun"])
+        XCTAssertEqual(tags.map(\.title), ["Sad", "Fun", "No Tag"])
+        XCTAssertEqual(tags.map(\.items.count), [1, 2, 2])
+    }
+
+    @MainActor
+    func testFavoritesSurviveABackup() throws {
+        let from = ModelContext(try ContainerHost.make(inMemory: true)), to = ModelContext(try ContainerHost.make(inMemory: true))
+        from.insert(favorite("A", 1, tags: ["fun"]))
+        try from.save()
+        let data = try JSONEncoder.iso.encode(BackupManager.libraryBackup(from))
+        let result = BackupManager.merge(try JSONDecoder.iso.decode(Backup.self, from: data), into: to)
+        XCTAssertEqual(result.favorites, 1)
+        let restored = try XCTUnwrap(to.fetch(FetchDescriptor<FavoriteChapter>()).first)
+        XCTAssertEqual(restored.categoryIds, ["fun"])
+        XCTAssertEqual(restored.manga?.title, "A")
+        XCTAssertEqual(restored.chapter?.number, 1)
+    }
+
+    func testBackupsWithoutFavoritesStillOpen() throws {
+        let old = #"{"version":1,"createdAt":"2026-01-01T00:00:00Z","entries":[],"categories":[],"progress":[],"repositories":[],"extensions":[]}"#
+        XCTAssertNil(try JSONDecoder.iso.decode(Backup.self, from: Data(old.utf8)).favorites)
+    }
+
+    @MainActor
+    func testRestrictedFavoritesAreKeptApart() throws {
+        let context = ModelContext(try ContainerHost.make(inMemory: true))
+        context.insert(favorite("open", 1, tags: ["a"]))
+        context.insert(favorite("hidden", 1, tags: ["b"], nsfw: true))
+        context.insert(LibraryCategory(name: "a", order: 0, id: "a"))
+        context.insert(LibraryCategory(name: "b", order: 1, id: "b"))
+        try context.save()
+        let parts = Vault.split(BackupManager.libraryBackup(context), sticky: []) { $1?.isNSFW ?? false }
+        XCTAssertEqual(parts.sfw.favorites?.map(\.mangaTitle), ["open"])
+        XCTAssertEqual(parts.adult.favorites?.map(\.mangaTitle), ["hidden"])
+        XCTAssertEqual(parts.sfw.categories.map(\.id), ["a"])
+        XCTAssertEqual(parts.adult.titleKeys, ["s|hidden"])
     }
 }

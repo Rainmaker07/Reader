@@ -36,7 +36,7 @@ struct SettingsView: View {
                 }
                 Toggle("Let Sources Choose the Mode", isOn: $useSourceMode)
                 Toggle("Keep Screen Awake", isOn: $keepAwake)
-                Toggle("Open Keyboard in Search", isOn: $searchKeyboard)
+                Toggle("Open Keyboard in Browse", isOn: $searchKeyboard)
             } header: {
                 Text("Reading")
             } footer: {
@@ -88,7 +88,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Backup")
                 } footer: {
-                    Text("A backup holds your library, shelves, reading progress and the repositories and extensions you installed. Downloaded chapters are not included. Add a password to encrypt the file; you'll need it to restore, and it can't be recovered.")
+                    Text("A backup holds your library, tags, favorite chapters, reading progress and the repositories and extensions you installed. Downloaded chapters are not included. Add a password to encrypt the file; you'll need it to restore, and it can't be recovered.")
                 }
 
             }
@@ -96,7 +96,7 @@ struct SettingsView: View {
             if !access.restricted {
                 Section {
                     Toggle("Show 18+ Extensions", isOn: $showAdult)
-                    Toggle("Hide 18+ Titles in Library", isOn: $hideAdultInLibrary)
+                    Toggle("Hide 18+ Titles in Library & Favorites", isOn: $hideAdultInLibrary)
                 } header: {
                     Text("Content")
                 }

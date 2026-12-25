@@ -42,9 +42,9 @@ struct TagChip: View {
     }
 }
 
-/// Pick which tags a title has, and make new ones on the spot.
-struct EntryTagsSheet: View {
-    let entry: LibraryEntry
+/// Pick which tags a title or a favorite chapter has, and make new ones on the spot.
+struct EntryTagsSheet<Item: Taggable>: View {
+    let entry: Item
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \LibraryCategory.order) private var tags: [LibraryCategory]
@@ -141,7 +141,7 @@ struct TagsManagerView: View {
                     }
                     .onMove(perform: move)
                 } footer: {
-                    Text("Tags group titles in your library. Touch and hold a title, or open it, to tag it.")
+                    Text("Tags group titles in your library and favorite chapters. Touch and hold one to tag it.")
                 }
 
                 Section("New Tag") {
@@ -171,6 +171,8 @@ struct TagsManagerView: View {
         let id = tag.id
         let entries = (try? context.fetch(FetchDescriptor<LibraryEntry>())) ?? []
         for entry in entries where entry.categoryIds.contains(id) { entry.categoryIds.removeAll { $0 == id } }
+        let favorites = (try? context.fetch(FetchDescriptor<FavoriteChapter>())) ?? []
+        for favorite in favorites where favorite.categoryIds.contains(id) { favorite.categoryIds.removeAll { $0 == id } }
         if UserDefaults.standard.string(forKey: "library.category") == id { UserDefaults.standard.set("", forKey: "library.category") }
         context.delete(tag)
     }

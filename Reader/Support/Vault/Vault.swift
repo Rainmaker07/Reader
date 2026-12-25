@@ -106,8 +106,18 @@ final class Vault {
                 sfw.progress.append(record)
             }
         }
-        let usedByAdult = Set(adult.entries.flatMap(\.categoryIds))
-        let usedBySfw = Set(sfw.entries.flatMap(\.categoryIds))
+        var adultFavorites: [Backup.Favorite] = [], sfwFavorites: [Backup.Favorite] = []
+        for favorite in full.favorites ?? [] {
+            if sticky.contains(favorite.mangaKey) || isAdult(favorite.sourceId, manga(favorite.mangaData)) {
+                adultFavorites.append(favorite)
+            } else {
+                sfwFavorites.append(favorite)
+            }
+        }
+        adult.favorites = adultFavorites
+        sfw.favorites = sfwFavorites
+        let usedByAdult = Set(adult.entries.flatMap(\.categoryIds) + adultFavorites.flatMap(\.categoryIds))
+        let usedBySfw = Set(sfw.entries.flatMap(\.categoryIds) + sfwFavorites.flatMap(\.categoryIds))
         for category in full.categories {
             let inAdult = usedByAdult.contains(category.id)
             let inSfw = usedBySfw.contains(category.id)
@@ -207,7 +217,7 @@ final class Vault {
         var adultKeys: Set<String> = []
         if let adultBackup {
             BackupManager.merge(adultBackup, into: context)
-            adultKeys = Set(adultBackup.entries.map(\.key)).union(adultBackup.progress.map(\.mangaKey))
+            adultKeys = adultBackup.titleKeys
         }
         try context.save()
         return (container, adultKeys)
@@ -310,7 +320,7 @@ final class Vault {
             // Write the 18+ part first: if the second write failed, nothing would be lost from either file.
             try writeSnapshot(parts.adult, to: adultFile, adult: true, key: adultKey)
             try writeSnapshot(parts.sfw, to: sfwFile, adult: false, key: job.mainKey)
-            return Set(parts.adult.entries.map(\.key)).union(parts.adult.progress.map(\.mangaKey))
+            return parts.adult.titleKeys
         } ?? []
     }
 
@@ -464,11 +474,13 @@ final class Vault {
             let sfwBack = try Self.readSnapshot(Self.sfwFile, key: mainKey)
             let adultBack = try Self.readSnapshot(Self.adultFile, key: adultKey)
             guard sfwBack.entries.count == parts.sfw.entries.count, adultBack.entries.count == parts.adult.entries.count,
-                  sfwBack.progress.count == parts.sfw.progress.count, adultBack.progress.count == parts.adult.progress.count else {
+                  sfwBack.progress.count == parts.sfw.progress.count, adultBack.progress.count == parts.adult.progress.count,
+                  sfwBack.favorites?.count == parts.sfw.favorites?.count,
+                  adultBack.favorites?.count == parts.adult.favorites?.count else {
                 throw VaultError.corrupt("verification")
             }
             let container = try ContainerHost.make(inMemory: true)
-            let adultKeys = Set(parts.adult.entries.map(\.key)).union(parts.adult.progress.map(\.mangaKey))
+            let adultKeys = parts.adult.titleKeys
             let context = ModelContext(container)
             BackupManager.merge(full, into: context)
             try context.save()
@@ -519,7 +531,8 @@ final class Vault {
             BackupManager.merge(full, into: context)
             try context.save()
             let check = BackupManager.libraryBackup(ModelContext(disk))
-            guard check.entries.count >= full.entries.count, check.progress.count >= full.progress.count else {
+            guard check.entries.count >= full.entries.count, check.progress.count >= full.progress.count,
+                  (check.favorites ?? []).count >= (full.favorites ?? []).count else {
                 throw VaultError.corrupt("verification")
             }
         } catch {
@@ -576,6 +589,13 @@ final class Vault {
             await SearchCache.shared.clear()
             await ImageLoader.shared.clearMemory()
         }
+    }
+}
+
+extension Backup {
+    /// The keys of every title it says something about.
+    var titleKeys: Set<String> {
+        Set(entries.map(\.key)).union(progress.map(\.mangaKey)).union((favorites ?? []).map(\.mangaKey))
     }
 }
 

@@ -1,15 +1,52 @@
 import SwiftUI
 
+private enum BrowsePage: Hashable { case extensions }
+
+/// The installed sources, and a search through all of them at once.
 struct BrowseView: View {
+    let visits: Int
     @Environment(SourceManager.self) private var manager
     @State private var uninstalling: InstalledExtension?
+    @State private var search = GlobalSearch()
+    @State private var searching = false
+    @State private var handledVisits = 0
+    @FocusState private var searchFocused: Bool
+    @AppStorage("search.openKeyboard") private var openKeyboard = false
 
     var body: some View {
+        Group {
+            if search.query.isEmpty { sourceList } else { GlobalSearchResults(search: search) }
+        }
+        .navigationTitle("Browse")
+        .searchable(text: $search.query, isPresented: $searching,
+                    placement: .navigationBarDrawer(displayMode: .always), prompt: "Search all sources")
+        .searchFocused($searchFocused)
+        .onSubmit(of: .search) { search.run(manager.browsableSources) }
+        .onChange(of: search.query) { _, text in if text.isEmpty { search.clear() } }
+        .onChange(of: visits, initial: true) {
+            // Only opens the keyboard when the setting asks for it, and not when coming back from a source.
+            guard visits != handledVisits else { return }
+            handledVisits = visits
+            guard openKeyboard else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(250))
+                searching = true
+                searchFocused = true
+            }
+        }
+        .navigationDestination(for: SourceInfo.self) { info in
+            if let source = manager.source(id: info.id) {
+                SourceView(source: source)
+            }
+        }
+        .navigationDestination(for: BrowsePage.self) { _ in ExtensionsView() }
+        .mangaNavigation()
+    }
+
+    private var sourceList: some View {
         List {
             Section {
-                NavigationLink {
-                    ExtensionsView()
-                } label: {
+                NavigationLink(value: BrowsePage.extensions) {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Extensions").font(.body.weight(.semibold))
@@ -37,13 +74,6 @@ struct BrowseView: View {
                 }
             }
         }
-        .navigationTitle("Browse")
-        .navigationDestination(for: SourceInfo.self) { info in
-            if let source = manager.source(id: info.id) {
-                SourceView(source: source)
-            }
-        }
-        .mangaNavigation()
         .confirmationDialog("Uninstall \(uninstalling?.info.name ?? "")?",
                             isPresented: Binding(get: { uninstalling != nil }, set: { if !$0 { uninstalling = nil } }),
                             titleVisibility: .visible) {

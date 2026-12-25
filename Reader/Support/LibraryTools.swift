@@ -237,6 +237,15 @@ struct Backup: Codable {
         var updatedAt: Date
     }
 
+    struct Favorite: Codable {
+        var key: String, mangaKey: String, sourceId: String, chapterId: String
+        var mangaTitle: String, chapterTitle: String
+        var coverURLString: String?
+        var mangaData: Data?, chapterData: Data?
+        var categoryIds: [String]
+        var addedAt: Date
+    }
+
     struct Repository: Codable {
         var url: String
     }
@@ -252,6 +261,8 @@ struct Backup: Codable {
     var entries: [Entry] = []
     var categories: [Category] = []
     var progress: [Progress] = []
+    /// Nil in files made before 0.9.0, which must still open.
+    var favorites: [Favorite]?
     var repositories: [Repository] = []
     var extensions: [Extension] = []
 }
@@ -290,6 +301,11 @@ enum BackupManager {
                   mangaData: $0.mangaData, chapterData: $0.chapterData, page: $0.page, pageCount: $0.pageCount,
                   completed: $0.completed, updatedAt: $0.updatedAt)
         }
+        backup.favorites = ((try? context.fetch(FetchDescriptor<FavoriteChapter>())) ?? []).map {
+            .init(key: $0.key, mangaKey: $0.mangaKey, sourceId: $0.sourceId, chapterId: $0.chapterId,
+                  mangaTitle: $0.mangaTitle, chapterTitle: $0.chapterTitle, coverURLString: $0.coverURLString,
+                  mangaData: $0.mangaData, chapterData: $0.chapterData, categoryIds: $0.categoryIds, addedAt: $0.addedAt)
+        }
         return backup
     }
 
@@ -308,6 +324,7 @@ enum BackupManager {
         var entries = 0
         var categories = 0
         var progress = 0
+        var favorites = 0
         var repositories = 0
         var extensions = 0
         var failures: [String] = []
@@ -352,6 +369,17 @@ enum BackupManager {
             }
             context.insert(ChapterProgress(record: item))
             result.progress += 1
+        }
+
+        let existingFavorites = Dictionary(((try? context.fetch(FetchDescriptor<FavoriteChapter>())) ?? []).map { ($0.key, $0) },
+                                           uniquingKeysWith: { a, _ in a })
+        for item in backup.favorites ?? [] {
+            if let favorite = existingFavorites[item.key] {
+                favorite.categoryIds = Array(Set(favorite.categoryIds + item.categoryIds))
+                continue
+            }
+            context.insert(FavoriteChapter(record: item))
+            result.favorites += 1
         }
         try? context.save()
         return result

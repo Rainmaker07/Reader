@@ -7,6 +7,8 @@ struct MangaDetailView: View {
     @Query private var libraryMatches: [LibraryEntry]
     @State private var taggingEntry: LibraryEntry?
     @Query private var progress: [ChapterProgress]
+    @Query private var favorites: [FavoriteChapter]
+    @State private var taggingFavorite: FavoriteChapter?
 
     @State private var manga: Manga
     @State private var chapters: [Chapter] = []
@@ -23,6 +25,7 @@ struct MangaDetailView: View {
         let key = manga.key
         _libraryMatches = Query(filter: #Predicate<LibraryEntry> { $0.key == key })
         _progress = Query(filter: #Predicate<ChapterProgress> { $0.mangaKey == key })
+        _favorites = Query(filter: #Predicate<FavoriteChapter> { $0.mangaKey == key })
     }
 
     private var source: (any MangaSource)? { manager.source(id: manga.sourceId) }
@@ -93,6 +96,9 @@ struct MangaDetailView: View {
         }
         .sheet(item: $taggingEntry) { entry in
             EntryTagsSheet(entry: entry)
+        }
+        .sheet(item: $taggingFavorite) { favorite in
+            EntryTagsSheet(entry: favorite)
         }
     }
 
@@ -255,9 +261,10 @@ struct MangaDetailView: View {
                 }
             } else {
                 let map = progressByChapter
+                let favorites = Dictionary(self.favorites.map { ($0.chapterId, $0) }, uniquingKeysWith: { a, _ in a })
                 LazyVStack(spacing: 0) {
                     ForEach(sortedChapters) { chapter in
-                        chapterRow(chapter, progress: map[chapter.id])
+                        chapterRow(chapter, progress: map[chapter.id], favorite: favorites[chapter.id])
                         Divider().padding(.leading)
                     }
                 }
@@ -265,14 +272,22 @@ struct MangaDetailView: View {
         }
     }
 
-    private func chapterRow(_ chapter: Chapter, progress: ChapterProgress?) -> some View {
+    private func chapterRow(_ chapter: Chapter, progress: ChapterProgress?, favorite: FavoriteChapter?) -> some View {
         HStack(spacing: 0) {
             chapterButton(chapter, progress: progress)
+            if let favorite {
+                Button { taggingFavorite = favorite } label: {
+                    Image(systemName: "heart.fill").font(.body).foregroundStyle(.pink).padding(.horizontal, 8).padding(.vertical, 12)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Favorite. Edit tags")
+            }
             DownloadStateButton(manga: manga, chapter: chapter)
                 .font(.title3)
                 .padding(.trailing)
         }
-        .contextMenu { chapterMenu(chapter, progress: progress) }
+        .contextMenu { chapterMenu(chapter, progress: progress, favorite: favorite) }
     }
 
     private func chapterButton(_ chapter: Chapter, progress: ChapterProgress?) -> some View {
@@ -314,8 +329,18 @@ struct MangaDetailView: View {
     }
 
     @ViewBuilder
-    private func chapterMenu(_ chapter: Chapter, progress: ChapterProgress?) -> some View {
+    private func chapterMenu(_ chapter: Chapter, progress: ChapterProgress?, favorite: FavoriteChapter?) -> some View {
         Group {
+            if let favorite {
+                Button("Favorite Tags…", systemImage: "tag") { taggingFavorite = favorite }
+                Button("Remove from Favorites", systemImage: "heart.slash") { context.delete(favorite) }
+            } else {
+                Button("Add to Favorites", systemImage: "heart") {
+                    let favorite = FavoriteChapter(manga: manga, chapter: chapter)
+                    context.insert(favorite)
+                    taggingFavorite = favorite
+                }
+            }
             if progress?.completed == true {
                 Button("Mark as Unread", systemImage: "circle") { setRead(false, chapters: [chapter]) }
             } else {

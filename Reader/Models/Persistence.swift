@@ -1,6 +1,16 @@
 import Foundation
 import SwiftData
 
+/// Something that can have tags.
+protocol Taggable: AnyObject {
+    /// Ids of the `LibraryCategory` rows it belongs to.
+    var categoryIds: [String] { get set }
+    var displayTitle: String { get }
+}
+
+extension LibraryEntry: Taggable {}
+extension FavoriteChapter: Taggable {}
+
 /// A title saved to the library.
 @Model
 final class LibraryEntry {
@@ -135,7 +145,57 @@ final class ChapterProgress {
     var chapter: Chapter? { chapterData.flatMap { try? JSONDecoder().decode(Chapter.self, from: $0) } }
 }
 
-/// A user-made tag for organising the library (stored as a "category").
+/// A chapter marked as a favorite. It holds what is needed to open it, whether or not its title is in the library.
+@Model
+final class FavoriteChapter {
+    /// The same key as the chapter's `ChapterProgress`.
+    @Attribute(.unique) var key: String
+    var mangaKey: String
+    var sourceId: String
+    var chapterId: String
+    var mangaTitle: String
+    var chapterTitle: String
+    var coverURLString: String?
+    var mangaData: Data?
+    var chapterData: Data?
+    /// Ids of the `LibraryCategory` rows this chapter belongs to.
+    var categoryIds: [String] = []
+    var addedAt: Date
+
+    var displayTitle: String { "\(mangaTitle) – \(chapterTitle)" }
+
+    init(manga: Manga, chapter: Chapter) {
+        key = "\(manga.key)|\(chapter.id)"
+        mangaKey = manga.key
+        sourceId = manga.sourceId
+        chapterId = chapter.id
+        mangaTitle = manga.title
+        chapterTitle = chapter.displayTitle
+        coverURLString = manga.coverURL?.absoluteString
+        mangaData = ChapterProgress.encoded(manga)
+        chapterData = try? JSONEncoder().encode(chapter)
+        addedAt = .now
+    }
+
+    init(record: Backup.Favorite) {
+        key = record.key
+        mangaKey = record.mangaKey
+        sourceId = record.sourceId
+        chapterId = record.chapterId
+        mangaTitle = record.mangaTitle
+        chapterTitle = record.chapterTitle
+        coverURLString = record.coverURLString
+        mangaData = record.mangaData
+        chapterData = record.chapterData
+        categoryIds = record.categoryIds
+        addedAt = record.addedAt
+    }
+
+    var manga: Manga? { mangaData.flatMap { MangaCoder.decode($0) } }
+    var chapter: Chapter? { chapterData.flatMap { try? JSONDecoder().decode(Chapter.self, from: $0) } }
+}
+
+/// A user-made tag for organising the library and favorite chapters (stored as a "category").
 @Model
 final class LibraryCategory {
     @Attribute(.unique) var id: String
