@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.11.1]
+
+### Changed
+- An empty Favorites screen explains how to add a chapter and no longer mentions hidden favorites.
+
 ## [0.11.0]
 
 ### Added

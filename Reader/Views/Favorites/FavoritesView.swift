@@ -33,7 +33,9 @@ struct FavoritesView: View {
         let groups = groups(favorites, active: active, names: names)
         ScrollView {
             if favorites.isEmpty {
-                ContentUnavailableView("No Favorites", systemImage: "heart", description: Text(emptyText))
+                // Says the same when favorites are only hidden, so the screen doesn't give that away.
+                ContentUnavailableView("No Favorites Yet", systemImage: "heart",
+                                       description: Text("To add a chapter, touch and hold it on a title's page, or open the \u{22EF} menu while reading."))
                     .padding(.top, 80)
             } else {
                 chips(used, counts: counts, total: favorites.count, active: active)
@@ -83,11 +85,6 @@ struct FavoritesView: View {
     }
 
     // MARK: Contents
-
-    private var emptyText: String {
-        if !access.restricted, !allFavorites.isEmpty { return "Your favorites are hidden by a setting under Settings › Content." }
-        return "Touch and hold a chapter, or use the menu in the reader, to add it here."
-    }
 
     private func groups(_ favorites: [FavoriteChapter], active: LibraryCategory?, names: [String: String]) -> [FavoriteGroup] {
         var list = favorites
