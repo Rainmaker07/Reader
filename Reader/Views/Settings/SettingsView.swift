@@ -210,8 +210,8 @@ struct SettingsView: View {
         Task {
             do {
                 let r = try await BackupManager.restore(data, context: context, manager: manager, password: password)
-                var text = "Restored \(r.entries) titles, \(r.progress) progress records, \(r.categories) shelves."
-                if !r.failures.isEmpty { text += " \(r.failures.count) items failed." }
+                var text = "Restored \(r.entries) titles, \(r.favorites) favorite chapters, \(r.progress) progress records and \(r.categories) tags."
+                if !r.failures.isEmpty { text += "\n\nThese didn't work:\n" + r.failures.joined(separator: "\n") }
                 backupMessage = text
             } catch { backupMessage = error.localizedDescription }
         }

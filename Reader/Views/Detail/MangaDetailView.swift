@@ -384,7 +384,7 @@ struct MangaDetailView: View {
         if chapters.isEmpty,
            let saved = await Task.detached(priority: .userInitiated, operation: { ChapterCache.load(for: key) }).value,
            chapters.isEmpty {
-            chapters = Self.unique(saved)
+            chapters = saved.uniqued()
         }
         // History keeps titles without their description.
         if manga.summary == nil, let summary = libraryEntry?.manga.summary { manga.summary = summary }
@@ -441,7 +441,7 @@ struct MangaDetailView: View {
     }
 
     private func show(_ list: [Chapter]) {
-        let fresh = Self.unique(list), key = manga.key
+        let fresh = list.uniqued(), key = manga.key
         if fresh != chapters { chapters = fresh }
         offline = false
         error = nil
@@ -455,17 +455,11 @@ struct MangaDetailView: View {
 
     private var readIds: Set<String> { Set(progress.filter(\.completed).map(\.chapterId)) }
 
-    /// Some sources list a chapter twice, which a list can't show (and which would count twice as unread).
-    private static func unique(_ list: [Chapter]) -> [Chapter] {
-        var seen = Set<String>()
-        return list.filter { seen.insert($0.id).inserted }
-    }
-
     /// Shows the last known chapter list, plus anything downloaded, when the source can't be reached.
     private func showOffline(reason: String) {
         var known = ChapterCache.load(for: manga.key) ?? []
         let downloaded = DownloadManager.shared.downloads(for: manga.key).compactMap(\.chapter)
-        known = Self.unique(known + downloaded)
+        known = (known + downloaded).uniqued()
         if known.isEmpty {
             error = reason
         } else {

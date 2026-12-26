@@ -20,11 +20,6 @@ final class GlobalSearch {
         searched = nil
     }
 
-    private static func unique(_ items: [Manga]) -> [Manga] {
-        var seen = Set<String>()
-        return items.filter { seen.insert($0.id).inserted }
-    }
-
     func run(_ sources: [any MangaSource]) {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         searched = query
@@ -37,7 +32,7 @@ final class GlobalSearch {
             // Saved results from the last visit appear straight away while fresh ones load.
             for source in sources {
                 let key = SearchCache.key(source: source.info.id, query: q, listing: nil, filters: FilterSelection(), page: 1)
-                if let cached = await SearchCache.shared.get(key), !Task.isCancelled { results[source.info.id] = Self.unique(cached.items) }
+                if let cached = await SearchCache.shared.get(key), !Task.isCancelled { results[source.info.id] = cached.items.uniqued() }
             }
             await withTaskGroup(of: (String, Result<[Manga], Error>).self) { group in
                 for source in sources {
@@ -53,7 +48,7 @@ final class GlobalSearch {
                 for await (id, result) in group {
                     guard !Task.isCancelled else { return }
                     switch result {
-                    case .success(let items): results[id] = Self.unique(items)
+                    case .success(let items): results[id] = items.uniqued()
                     case .failure(let error): if (results[id] ?? []).isEmpty { errors[id] = error.localizedDescription }
                     }
                     pending.remove(id)
@@ -69,17 +64,19 @@ struct GlobalSearchResults: View {
     @Environment(SourceManager.self) private var manager
     private let access = ContentAccess.shared
 
+    private func found(_ id: String) -> [Manga] { (search.results[id] ?? []).filter { access.allows($0) } }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 24) {
                 if let searched = search.searched {
                     ForEach(manager.browsableSources, id: \.info.id) { source in
                         let id = source.info.id
-                        if search.pending.contains(id) || !(search.results[id] ?? []).isEmpty || search.errors[id] != nil {
+                        if search.pending.contains(id) || !found(id).isEmpty || search.errors[id] != nil {
                             section(for: source)
                         }
                     }
-                    if search.pending.isEmpty, search.errors.isEmpty, search.results.values.allSatisfy(\.isEmpty) {
+                    if search.pending.isEmpty, search.errors.isEmpty, search.results.keys.allSatisfy({ found($0).isEmpty }) {
                         ContentUnavailableView.search(text: searched).padding(.top, 60)
                     }
                 } else {
@@ -107,7 +104,7 @@ struct GlobalSearchResults: View {
             } else {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
-                        ForEach((search.results[id] ?? []).filter { access.allows($0) }, id: \.id) { manga in
+                        ForEach(found(id)) { manga in
                             NavigationLink(value: manga) {
                                 CoverCard(title: manga.title, coverURL: manga.coverURL, sourceId: id)
                                     .frame(width: 112)

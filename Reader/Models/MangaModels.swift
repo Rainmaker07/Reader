@@ -146,6 +146,15 @@ extension Manga {
     }
 }
 
+extension Sequence where Element: Identifiable {
+    /// Without repeats. Some sources list a title or chapter twice, which a list on screen can't show.
+    /// `known` are items already shown, which are left out too.
+    func uniqued(after known: [Element] = []) -> [Element] {
+        var seen = Set(known.map(\.id))
+        return filter { seen.insert($0.id).inserted }
+    }
+}
+
 extension Double {
     var cleanNumber: String {
         // `Int(exactly:)` also covers the huge or non-finite numbers a broken source can send.

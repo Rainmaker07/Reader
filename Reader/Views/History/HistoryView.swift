@@ -4,6 +4,9 @@ import SwiftUI
 struct HistoryView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \ChapterProgress.updatedAt, order: .reverse) private var allRecords: [ChapterProgress]
+    @State private var clearing = false
+    /// The key and name of the title to remove, not a record: that is gone before the question has closed.
+    @State private var removing: (key: String, title: String)?
     private let access = ContentAccess.shared
 
     /// Adult titles are left out when the app was opened with the restricted passcode.
@@ -25,8 +28,8 @@ struct HistoryView: View {
                     ForEach(group.items) { record in
                         if let manga = record.manga {
                             NavigationLink(value: manga) { row(record) }
-                                .swipeActions {
-                                    Button("Remove", role: .destructive) { remove(record) }
+                                .swipeActions(allowsFullSwipe: false) {
+                                    Button("Remove") { removing = (record.mangaKey, record.mangaTitle) }.tint(.red)
                                 }
                         }
                     }
@@ -45,14 +48,24 @@ struct HistoryView: View {
         .toolbar {
             if !records.isEmpty {
                 Menu {
-                    Button("Clear History", systemImage: "trash", role: .destructive) {
-                        // Hidden records stay: clearing from the restricted profile only clears what it can see.
-                        delete(records)
-                    }
+                    Button("Clear History…", systemImage: "trash", role: .destructive) { clearing = true }
                 } label: {
                     Image(systemName: "ellipsis")
                 }
             }
+        }
+        .confirmationDialog("Clear all history?", isPresented: $clearing, titleVisibility: .visible) {
+            // Hidden records stay: clearing from the restricted profile only clears what it can see.
+            Button("Clear History", role: .destructive) { delete(self.records) }
+        } message: {
+            Text("Every chapter you read becomes unread again, and your places in them are lost.")
+        }
+        .confirmationDialog("Remove “\(removing?.title ?? "")”?",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { title in
+            Button("Remove", role: .destructive) { remove(title.key) }
+        } message: { _ in
+            Text("Its chapters become unread again, and your places in them are lost.")
         }
         .mangaNavigation()
     }
@@ -86,8 +99,7 @@ struct HistoryView: View {
         return day.formatted(.dateTime.weekday(.wide).day().month(.wide))
     }
 
-    private func remove(_ record: ChapterProgress) {
-        let key = record.mangaKey
+    private func remove(_ key: String) {
         delete(records.filter { $0.mangaKey == key })
     }
 

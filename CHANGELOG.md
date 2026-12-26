@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.11.4]
+
+### Changed
+- Clearing the history, or removing a title from it, asks first and says that the chapters become unread again. Uninstalling from the Extensions screen asks first too.
+- Downloads are listed in the order they are fetched, and failed ones can be tried again one by one or all at once.
+- After restoring a backup, the message counts favorites and says what didn't work and why.
+
+### Fixed
+- Going on to a chapter that was only partly read started it at page 1 and lost your place in it. It now opens where you left it.
+- A source that lists a chapter twice could cause a "new chapters" notice at every check, and a wrong unread count.
+- New chapters were missed when a source removed as many old ones at the same time.
+- On a source's Home page, Reload and picking a list from the menu did nothing visible, and typing in its search field showed a loading spinner before anything was searched for.
+- Restoring a backup could add a second tag with the same name, and left unread counts out of date.
+- The search through all sources could show empty rows for sources whose results are all hidden.
+- Reading no longer keeps the covers of all your favorites in memory.
+
 ## [0.11.3]
 
 ### Fixed

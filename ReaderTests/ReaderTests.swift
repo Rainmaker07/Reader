@@ -713,3 +713,35 @@ final class CoverAddressTests: XCTestCase {
         XCTAssertEqual(asked.count, 3)
     }
 }
+
+final class UpdateTests: XCTestCase {
+    private func chapters(_ ids: String...) -> [Chapter] { ids.map { Chapter(id: $0) } }
+
+    @MainActor
+    func testNewChaptersAreCountedById() {
+        let old = chapters("3", "2", "1")
+        XCTAssertEqual(LibraryUpdater.gained(chapters("4", "3", "2", "1"), since: old, lastCount: 3), 1)
+        // One taken away as another came.
+        XCTAssertEqual(LibraryUpdater.gained(chapters("4", "3", "2"), since: old, lastCount: 3), 1)
+        XCTAssertEqual(LibraryUpdater.gained(old, since: old, lastCount: 3), 0)
+        // Never checked before, no saved list, and a source that changed all its ids.
+        XCTAssertEqual(LibraryUpdater.gained(old, since: nil, lastCount: 0), 0)
+        XCTAssertEqual(LibraryUpdater.gained(old, since: nil, lastCount: 2), 1)
+        XCTAssertEqual(LibraryUpdater.gained(chapters("c", "b", "a"), since: old, lastCount: 3), 0)
+    }
+
+    func testRepeatsAreDropped() {
+        XCTAssertEqual(chapters("2", "2", "1").uniqued().map(\.id), ["2", "1"])
+        XCTAssertEqual(chapters("3", "2").uniqued(after: chapters("2", "1")).map(\.id), ["3"])
+    }
+
+    func testRestoredTagsJoinThoseWithTheSameName() {
+        var backup = Backup()
+        backup.categories = [.init(id: "a", name: "Action", order: 0), .init(id: "b", name: "Funny", order: 1), .init(id: "c", name: "New", order: 2)]
+        backup.entries = [.init(key: "k", sourceId: "s", mangaId: "m", title: "T", addedAt: .now, categoryIds: ["a", "c"],
+                                lastChapterCount: 0, unreadCount: 0)]
+        let result = backup.usingTags([(id: "x", name: "action"), (id: "b", name: "Renamed")])
+        XCTAssertEqual(result.categories.map(\.id), ["b", "c"])
+        XCTAssertEqual(Set(result.entries[0].categoryIds), ["x", "c"])
+    }
+}

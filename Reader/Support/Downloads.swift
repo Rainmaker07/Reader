@@ -54,6 +54,8 @@ final class DownloadManager {
     private(set) var titles: [String: String] = [:]
 
     private var queue: [Job] = []
+    /// Chapters that failed, so they can be tried again.
+    private var failed: [String: Job] = [:]
     private var worker: Task<Void, Never>?
     private var currentId: String?
     private var cancelled: Set<String> = []
@@ -143,6 +145,9 @@ final class DownloadManager {
 
     // MARK: Queries
 
+    /// Chapters waiting or downloading, in the order they are fetched.
+    var activeIds: [String] { (currentId.map { [$0] } ?? []) + queue.map(\.id) }
+
     func isDownloaded(_ manga: Manga, _ chapter: Chapter) -> Bool { records[Self.id(manga: manga, chapter: chapter)] != nil }
 
     func state(_ manga: Manga, _ chapter: Chapter) -> Progress? { progress[Self.id(manga: manga, chapter: chapter)] }
@@ -177,7 +182,7 @@ final class DownloadManager {
         for chapter in chapters {
             let id = Self.id(manga: manga, chapter: chapter)
             guard records[id] == nil, progress[id] == nil else { continue }
-            errors[id] = nil
+            clearError(id)
             titles[id] = "\(manga.title) · \(chapter.displayTitle)"
             progress[id] = Progress()
             queue.append(Job(manga: manga, chapter: chapter))
@@ -185,7 +190,15 @@ final class DownloadManager {
         startWorker()
     }
 
-    func clearError(_ id: String) { errors[id] = nil }
+    func clearError(_ id: String) {
+        errors[id] = nil
+        failed[id] = nil
+    }
+
+    func retry(_ id: String) {
+        guard let job = failed[id] else { return }
+        download([job.chapter], of: job.manga)
+    }
 
     func cancel(_ id: String) {
         queue.removeAll { $0.id == id }
@@ -309,6 +322,7 @@ final class DownloadManager {
         } catch {
             try? fm.removeItem(at: partial)
             errors[id] = error.localizedDescription
+            failed[id] = job
         }
     }
 

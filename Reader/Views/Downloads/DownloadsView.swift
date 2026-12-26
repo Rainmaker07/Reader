@@ -28,7 +28,7 @@ struct DownloadsView: View {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    private var activeIds: [String] { downloads.progress.keys.filter { isVisible(id: $0) }.sorted() }
+    private var activeIds: [String] { downloads.activeIds.filter { isVisible(id: $0) } }
 
     private var failedIds: [String] { downloads.errors.keys.filter { isVisible(id: $0) }.sorted() }
 
@@ -64,15 +64,27 @@ struct DownloadsView: View {
             }
 
             if !failedIds.isEmpty {
-                Section("Failed") {
+                Section {
                     ForEach(failedIds, id: \.self) { id in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(downloads.titles[id] ?? id).lineLimit(2)
-                            Text(downloads.errors[id] ?? "").font(.caption).foregroundStyle(.red)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(downloads.titles[id] ?? id).lineLimit(2)
+                                Text(downloads.errors[id] ?? "").font(.caption).foregroundStyle(.red)
+                            }
+                            Spacer()
+                            Button("Retry") { downloads.retry(id) }.buttonStyle(.glass)
                         }
                         .swipeActions {
                             Button("Dismiss") { downloads.clearError(id) }
                         }
+                    }
+                } header: {
+                    HStack {
+                        Text("Failed")
+                        Spacer()
+                        Button("Retry All") { failedIds.forEach { downloads.retry($0) } }
+                            .font(.caption.weight(.semibold))
+                            .textCase(nil)
                     }
                 }
             }

@@ -74,16 +74,7 @@ struct BrowseView: View {
                 }
             }
         }
-        .confirmationDialog("Uninstall \(uninstalling?.info.name ?? "")?",
-                            isPresented: Binding(get: { uninstalling != nil }, set: { if !$0 { uninstalling = nil } }),
-                            titleVisibility: .visible) {
-            Button("Uninstall", role: .destructive) {
-                if let uninstalling { manager.uninstall(uninstalling) }
-                uninstalling = nil
-            }
-        } message: {
-            Text("Its settings are removed. Library titles from it stay, but can't refresh until you install it again.")
-        }
+        .modifier(UninstallDialog(uninstalling: $uninstalling))
     }
 
     private func sourceRow(_ source: any MangaSource) -> some View {
@@ -106,6 +97,23 @@ struct BrowseView: View {
             if let ext = manager.installed.first(where: { $0.info.id == source.info.id && $0.info.kind == source.info.kind }) {
                 Button("Uninstall", systemImage: "trash", role: .destructive) { uninstalling = ext }
             }
+        }
+    }
+}
+
+/// Asks before an extension goes, as its settings and logins go with it.
+struct UninstallDialog: ViewModifier {
+    @Binding var uninstalling: InstalledExtension?
+    @Environment(SourceManager.self) private var manager
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            "Uninstall \(uninstalling?.info.name ?? "")?",
+            isPresented: Binding(get: { uninstalling != nil }, set: { if !$0 { uninstalling = nil } }),
+            titleVisibility: .visible, presenting: uninstalling) { ext in
+            Button("Uninstall", role: .destructive) { manager.uninstall(ext) }
+        } message: { _ in
+            Text("Its settings are removed. Library titles from it stay, but can't refresh until you install it again.")
         }
     }
 }
@@ -142,6 +150,8 @@ struct SourceView: View {
     @State private var selection = FilterSelection()
     @State private var showFilters = false
     @State private var started = false
+    /// Changed to load the home page anew.
+    @State private var homeVisit = 0
     /// What the grid shows. Later pages ask for the same thing, whatever has been typed or picked since.
     @State private var request: Request?
     private let access = ContentAccess.shared
@@ -149,12 +159,14 @@ struct SourceView: View {
     /// Results without adult titles when the app was opened with the restricted passcode.
     private var shown: [Manga] { access.restricted ? items.filter { access.allows($0) } : items }
 
+    private var showsHome: Bool { mode == .home && source.supportsHome && query.isEmpty }
+
     private let columns = [GridItem(.adaptive(minimum: 108, maximum: 180), spacing: 14)]
 
     var body: some View {
         Group {
-            if mode == .home && source.supportsHome && query.isEmpty {
-                HomeView(source: source) { action in handle(action) }
+            if showsHome {
+                HomeView(source: source) { action in handle(action) }.id(homeVisit)
             } else {
                 grid
             }
@@ -186,7 +198,9 @@ struct SourceView: View {
                             ForEach(listings) { Text($0.name).tag(Optional($0)) }
                         }
                     }
-                    Button("Reload", systemImage: "arrow.clockwise") { reload() }
+                    Button("Reload", systemImage: "arrow.clockwise") {
+                        if showsHome { homeVisit += 1 } else { reload() }
+                    }
                     NavigationLink {
                         SourceSettingsView(source: source)
                     } label: {
@@ -253,7 +267,7 @@ struct SourceView: View {
             }
             .padding(.horizontal)
 
-            if items.isEmpty && (loading || request == nil) {
+            if items.isEmpty && (loading || (request == nil && query.isEmpty)) {
                 ProgressView().padding(32)
             } else if let error {
                 ContentUnavailableView {
@@ -267,7 +281,13 @@ struct SourceView: View {
             } else if loading {
                 ProgressView().padding(20)
             } else if list.isEmpty {
-                ContentUnavailableView.search(text: query)
+                if let request {
+                    ContentUnavailableView.search(text: request.query)
+                } else {
+                    // Something is being typed that hasn't been searched for yet.
+                    ContentUnavailableView("Search \(source.info.name)", systemImage: "magnifyingglass",
+                                           description: Text("Tap Search on the keyboard."))
+                }
             }
         }
     }
@@ -277,6 +297,7 @@ struct SourceView: View {
         picked = true
         selection = FilterSelection()
         query = ""
+        mode = .browse
         reload()
     }
 
@@ -317,11 +338,6 @@ struct SourceView: View {
         loadMore(force: true)
     }
 
-    private static func unique(_ new: [Manga], after known: [Manga] = []) -> [Manga] {
-        var seen = Set(known.map(\.id))
-        return new.filter { seen.insert($0.id).inserted }
-    }
-
     private func loadMore(force: Bool = false) {
         guard let request, force || (!loading && hasMore && error == nil) else { return }
         loading = true
@@ -334,7 +350,7 @@ struct SourceView: View {
             // The first page shows instantly from the last visit, then is replaced by a fresh copy.
             var shownFromCache = false
             if p == 1, let cached = await SearchCache.shared.get(cacheKey), !Task.isCancelled {
-                items = Self.unique(cached.items)
+                items = cached.items.uniqued()
                 shownFromCache = true
             }
             do {
@@ -347,11 +363,11 @@ struct SourceView: View {
                 guard !Task.isCancelled else { return }
                 let before = p == 1 ? 0 : items.count
                 if p == 1 {
-                    let fresh = Self.unique(result.items)
+                    let fresh = result.items.uniqued()
                     if fresh != items { items = fresh }
                     Task { await SearchCache.shared.set(cacheKey, items: result.items, hasMore: result.hasMore, next: result.next) }
                 } else {
-                    items += Self.unique(result.items, after: items)
+                    items += result.items.uniqued(after: items)
                 }
                 hasMore = result.hasMore && !result.items.isEmpty
                 next = result.next

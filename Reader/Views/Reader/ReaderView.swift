@@ -13,7 +13,6 @@ struct ReaderView: View {
     /// Moves on to another title when favorites are read one after the other.
     @State private var session: ReaderSession
 
-    @Query private var favorites: [FavoriteChapter]
     @State private var taggingFavorite: FavoriteChapter?
     @State private var choosingCover: FavoriteChapter?
     @AppStorage("reader.pullToNext") private var pullToNext = true
@@ -325,21 +324,7 @@ struct ReaderView: View {
                 .accessibilityLabel("Translate Korean to English")
                 .accessibilityAddTraits(translation != nil ? .isSelected : [])
 
-                Menu {
-                    favoriteButtons
-                    if !session.queue.isEmpty {
-                        Toggle("Continue with Next Favorite", systemImage: "heart.text.square", isOn: $followFavorites)
-                    }
-                    Toggle("Scroll On to Next Chapter", systemImage: "arrow.down.to.line", isOn: $pullToNext)
-                    Picker("Reading Mode", selection: Binding(get: { activeMode }, set: { mode = $0 })) {
-                        ForEach(ReadingMode.allCases) { m in
-                            Label(m.label, systemImage: m.symbol).tag(m)
-                        }
-                    }
-                    Toggle("Keep Screen Awake", isOn: $keepAwake)
-                } label: {
-                    Image(systemName: "ellipsis").font(.body.weight(.semibold)).frame(width: 22, height: 22)
-                }
+                FavoriteLookup(key: chapterKey) { menu(favorite: $0) }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
@@ -349,9 +334,27 @@ struct ReaderView: View {
         .padding(.top, 4)
     }
 
+    private func menu(favorite: FavoriteChapter?) -> some View {
+        Menu {
+            favoriteButtons(favorite)
+            if !session.queue.isEmpty {
+                Toggle("Continue with Next Favorite", systemImage: "heart.text.square", isOn: $followFavorites)
+            }
+            Toggle("Scroll On to Next Chapter", systemImage: "arrow.down.to.line", isOn: $pullToNext)
+            Picker("Reading Mode", selection: Binding(get: { activeMode }, set: { mode = $0 })) {
+                ForEach(ReadingMode.allCases) { m in
+                    Label(m.label, systemImage: m.symbol).tag(m)
+                }
+            }
+            Toggle("Keep Screen Awake", isOn: $keepAwake)
+        } label: {
+            Image(systemName: "ellipsis").font(.body.weight(.semibold)).frame(width: 22, height: 22)
+        }
+    }
+
     @ViewBuilder
-    private var favoriteButtons: some View {
-        if let favorite = favorites.first(where: { $0.key == chapterKey }) {
+    private func favoriteButtons(_ favorite: FavoriteChapter?) -> some View {
+        if let favorite {
             Button("Favorite Tags…", systemImage: "tag") { taggingFavorite = favorite }
             Button("Favorite Cover…", systemImage: "crop") { choosingCover = favorite }
             Button("Remove from Favorites", systemImage: "heart.slash") { context.delete(favorite) }
@@ -485,6 +488,7 @@ struct ReaderView: View {
         guard target.id != chapter.id else { return }
         switching?.cancel()
         leaveChapter()
+        pendingStart = savedPage("\(session.manga.key)|\(target.id)")
         chapter = target
         deleteFinished()
     }
@@ -500,9 +504,16 @@ struct ReaderView: View {
         pull.progress = 0
     }
 
+    /// Where a chapter was left. One that was finished starts over.
+    private func savedPage(_ key: String) -> Int {
+        let descriptor = FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.key == key && !$0.completed })
+        return (try? context.fetch(descriptor).first?.page) ?? 0
+    }
+
     /// Goes on to another favorite, usually of another title.
     private func open(_ stop: ReaderStop, at index: Int) {
         leaveChapter()
+        pendingStart = savedPage(stop.key)
         session.queueIndex = index
         switching?.cancel()
         switching = Task {
@@ -631,6 +642,19 @@ struct ReaderView: View {
             if UserDefaults.standard.bool(forKey: "downloads.deleteAfterRead") { finished.insert(key) }
         }
     }
+}
+
+/// Finds the favorite of one chapter. Asking only for that one keeps every other favorite's cover out of memory while reading.
+private struct FavoriteLookup<Content: View>: View {
+    @Query private var matches: [FavoriteChapter]
+    private let content: (FavoriteChapter?) -> Content
+
+    init(key: String, @ViewBuilder content: @escaping (FavoriteChapter?) -> Content) {
+        _matches = Query(filter: #Predicate<FavoriteChapter> { $0.key == key })
+        self.content = content
+    }
+
+    var body: some View { content(matches.first) }
 }
 
 /// One page, loaded lazily. Paged mode pages can be pinch-zoomed.

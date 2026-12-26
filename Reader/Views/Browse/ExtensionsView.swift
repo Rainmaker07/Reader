@@ -8,6 +8,7 @@ struct ExtensionsView: View {
     @State private var working: Set<String> = []
     @State private var alert: String?
     @State private var importingFile = false
+    @State private var uninstalling: InstalledExtension?
     @AppStorage("content.showAdult") private var showAdult = false
     private let access = ContentAccess.shared
 
@@ -52,8 +53,8 @@ struct ExtensionsView: View {
                                 }
                             }
                         }
-                        .swipeActions {
-                            Button("Uninstall", role: .destructive) { manager.uninstall(ext) }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("Uninstall") { uninstalling = ext }.tint(.red)
                         }
                     }
                 }
@@ -69,6 +70,7 @@ struct ExtensionsView: View {
                 }
             }
         }
+        .modifier(UninstallDialog(uninstalling: $uninstalling))
         .navigationTitle("Extensions")
         .refreshable { await manager.refreshRepositories() }
         .task { if manager.available.isEmpty { await manager.refreshRepositories() } }

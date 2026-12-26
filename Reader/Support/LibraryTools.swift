@@ -26,6 +26,15 @@ enum LibraryUpdater {
         chapters.filter { !read.contains($0.id) }.count
     }
 
+    /// How many chapters are new. A source can take one away as it adds another, so ids are compared, not just counts.
+    /// Without the last list, or when nothing in it is still there (the source changed its ids), the counts decide.
+    static func gained(_ chapters: [Chapter], since known: [Chapter]?, lastCount: Int) -> Int {
+        guard lastCount > 0 else { return 0 }
+        let old = Set((known ?? []).map(\.id))
+        let new = chapters.filter { !old.contains($0.id) }.count
+        return new < chapters.count ? new : max(0, chapters.count - lastCount)
+    }
+
     /// The ids of the chapters read, for the given titles (or all of them).
     private static func readIds(_ context: ModelContext, mangaKey: String? = nil) -> [String: Set<String>] {
         var filter = #Predicate<ChapterProgress> { $0.completed }
@@ -34,8 +43,8 @@ enum LibraryUpdater {
         return Dictionary(grouping: completed, by: \.mangaKey).mapValues { Set($0.map(\.chapterId)) }
     }
 
-    /// Records one title's answer. `chapters` is nil when its source failed.
-    private static func apply(_ chapters: [Chapter]?, to entry: LibraryEntry, context: ModelContext, summary: inout Summary) {
+    /// Records one title's answer. `chapters` is nil when its source failed; `known` is the list from last time.
+    private static func apply(_ chapters: [Chapter]?, known: [Chapter]?, to entry: LibraryEntry, context: ModelContext, summary: inout Summary) {
         // The title can have been removed from the library while its source was answering.
         guard entry.modelContext != nil, !entry.isDeleted else { return }
         summary.checked += 1
@@ -44,7 +53,7 @@ enum LibraryUpdater {
             summary.failed += 1
             return
         }
-        let gained = entry.lastChapterCount > 0 ? max(0, chapters.count - entry.lastChapterCount) : 0
+        let gained = Self.gained(chapters, since: known, lastCount: entry.lastChapterCount)
         // A notification must not name a title that is hidden right now.
         if gained > 0, ContentAccess.shared.allows(entry) { summary.updated.append((entry.displayTitle, gained)) }
         if entry.lastChapterCount != chapters.count { entry.lastChapterCount = chapters.count }
@@ -63,11 +72,11 @@ enum LibraryUpdater {
             .filter { $0.sourceId != LocalSource.sourceId }
 
         var summary = Summary()
-        await withTaskGroup(of: (Int, [Chapter]?).self) { group in
+        await withTaskGroup(of: (Int, [Chapter]?, [Chapter]?).self) { group in
             var next = 0
             while next < entries.count, !Task.isCancelled {
-                if next >= 5, let (index, chapters) = await group.next() {
-                    apply(chapters, to: entries[index], context: context, summary: &summary)
+                if next >= 5, let (index, chapters, known) = await group.next() {
+                    apply(chapters, known: known, to: entries[index], context: context, summary: &summary)
                 }
                 let index = next
                 next += 1
@@ -76,13 +85,14 @@ enum LibraryUpdater {
                 let manga = entry.manga
                 group.addTask {
                     guard let source = await SourceManager.shared.source(id: manga.sourceId),
-                          let chapters = try? await source.chapters(for: manga) else { return (index, nil) }
-                    ChapterCache.save(chapters, for: manga.key)
-                    return (index, chapters)
+                          let chapters = try? await source.chapters(for: manga).uniqued() else { return (index, nil, nil) }
+                    let known = ChapterCache.load(for: manga.key)?.uniqued()
+                    if known != chapters { ChapterCache.save(chapters, for: manga.key) }
+                    return (index, chapters, known)
                 }
             }
-            for await (index, chapters) in group {
-                apply(chapters, to: entries[index], context: context, summary: &summary)
+            for await (index, chapters, known) in group {
+                apply(chapters, known: known, to: entries[index], context: context, summary: &summary)
             }
         }
         // Only a refresh that worked counts, so one with no connection is tried again.
@@ -101,7 +111,7 @@ enum LibraryUpdater {
         guard !entries.isEmpty else { return }
         let read = readIds(context, mangaKey: entries.count == 1 ? entries[0].key : nil)
         for entry in entries {
-            if let chapters = ChapterCache.load(for: entry.key) {
+            if let chapters = ChapterCache.load(for: entry.key)?.uniqued() {
                 let count = unread(chapters, read: read[entry.key] ?? [])
                 if entry.unreadCount != count { entry.unreadCount = count }
             }
@@ -111,7 +121,7 @@ enum LibraryUpdater {
     /// Marks every known chapter of a title as read (or unread). Returns false when no chapter list is known yet.
     @discardableResult
     static func markAll(_ entry: LibraryEntry, read: Bool, context: ModelContext) -> Bool {
-        guard let chapters = ChapterCache.load(for: entry.key), !chapters.isEmpty else { return false }
+        guard let chapters = ChapterCache.load(for: entry.key)?.uniqued(), !chapters.isEmpty else { return false }
         let manga = entry.manga
         let mangaData = ChapterProgress.encoded(manga)
         let mangaKey = entry.key
@@ -266,6 +276,21 @@ struct Backup: Codable {
     var favorites: [Favorite]?
     var repositories: [Repository] = []
     var extensions: [Extension] = []
+
+    /// Uses a tag that is already there instead of adding a second one with the same name.
+    func usingTags(_ existing: [(id: String, name: String)]) -> Backup {
+        let ids = Set(existing.map(\.id))
+        let byName = Dictionary(existing.map { ($0.name.lowercased(), $0.id) }, uniquingKeysWith: { a, _ in a })
+        var changed: [String: String] = [:]
+        for category in categories where !ids.contains(category.id) { changed[category.id] = byName[category.name.lowercased()] }
+        guard !changed.isEmpty else { return self }
+        func current(_ list: [String]) -> [String] { Array(Set(list.map { changed[$0] ?? $0 })) }
+        var result = self
+        result.categories.removeAll { changed[$0.id] != nil }
+        result.entries = entries.map { var entry = $0; entry.categoryIds = current(entry.categoryIds); return entry }
+        result.favorites = favorites?.map { var favorite = $0; favorite.categoryIds = current(favorite.categoryIds); return favorite }
+        return result
+    }
 }
 
 struct BackupDocument: FileDocument {
@@ -398,7 +423,10 @@ enum BackupManager {
         guard let backup = try? JSONDecoder.iso.decode(Backup.self, from: data) else {
             throw SourceError("That file isn't a Hardback backup.")
         }
-        var result = merge(backup, into: context)
+        let tags = ((try? context.fetch(FetchDescriptor<LibraryCategory>())) ?? []).map { (id: $0.id, name: $0.name) }
+        var result = merge(backup.usingTags(tags), into: context)
+        // Titles that were here already may have chapters marked as read now.
+        LibraryUpdater.recount(context: context)
 
         // Repositories and extensions need the network, so they come last and failures are only reported.
         for repository in backup.repositories where !manager.repositories.contains(where: { $0.url.absoluteString == repository.url }) {
