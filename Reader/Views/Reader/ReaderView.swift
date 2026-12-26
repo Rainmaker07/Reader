@@ -10,10 +10,18 @@ struct ReaderView: View {
     @AppStorage("reader.useSourceMode") private var useSourceMode = true
     @AppStorage("reader.keepAwake") private var keepAwake = true
 
-    let session: ReaderSession
+    /// Moves on to another title when favorites are read one after the other.
+    @State private var session: ReaderSession
 
     @Query private var favorites: [FavoriteChapter]
     @State private var taggingFavorite: FavoriteChapter?
+    @State private var choosingCover: FavoriteChapter?
+    @AppStorage("reader.pullToNext") private var pullToNext = true
+    @AppStorage("reader.followFavorites") private var followFavorites = true
+    /// Went on with the title itself after the last favorite.
+    @State private var leftFavorites = false
+    @State private var pull = PullState()
+    @State private var switching: Task<Void, Never>?
     @State private var chapter: Chapter
     @State private var pages: [Page] = []
     @State private var current: Int? = 0
@@ -36,9 +44,7 @@ struct ReaderView: View {
     private let translator = PageTranslator.shared
 
     init(session: ReaderSession) {
-        self.session = session
-        let key = session.manga.key
-        _favorites = Query(filter: #Predicate<FavoriteChapter> { $0.mangaKey == key })
+        _session = State(initialValue: session)
         _chapter = State(initialValue: session.chapter)
         _pendingStart = State(initialValue: session.startPage)
     }
@@ -50,9 +56,56 @@ struct ReaderView: View {
     /// Chapters are listed newest first, so the "next" chapter has a lower index.
     private var nextChapter: Chapter? { chapterIndex.flatMap { $0 > 0 ? session.chapters[$0 - 1] : nil } }
     private var previousChapter: Chapter? { chapterIndex.flatMap { $0 + 1 < session.chapters.count ? session.chapters[$0 + 1] : nil } }
-    private var source: (any MangaSource)? { manager.source(id: session.manga.sourceId) }
+    /// Two titles can use the same chapter ids.
+    private var chapterKey: String { "\(session.manga.key)|\(chapter.id)" }
+
+    // MARK: What comes next
+
+    private enum Step {
+        case chapter(Chapter)
+        case favorite(Int, ReaderStop)
+    }
+
+    private var followsFavorites: Bool { followFavorites && !leftFavorites && !session.queue.isEmpty }
+
+    private var nextStep: Step? {
+        guard followsFavorites else { return nextChapter.map { .chapter($0) } }
+        let key = chapterKey
+        return session.queue.indices.first { $0 > session.queueIndex && session.queue[$0].key != key }
+            .map { .favorite($0, session.queue[$0]) }
+    }
+
+    private var previousStep: Step? {
+        guard followsFavorites else { return previousChapter.map { .chapter($0) } }
+        let key = chapterKey
+        return session.queue.indices.last { $0 < session.queueIndex && session.queue[$0].key != key }
+            .map { .favorite($0, session.queue[$0]) }
+    }
+
+    private func title(of step: Step) -> String {
+        switch step {
+        case .chapter(let chapter): chapter.displayTitle
+        case .favorite(_, let stop): "\(stop.manga.title) · \(stop.chapter.displayTitle)"
+        }
+    }
+
+    private func symbol(of step: Step) -> String {
+        if case .favorite = step { "heart.fill" } else { "arrow.forward" }
+    }
+
+    /// Off when nothing follows: then the end card says so.
+    private var pullsToNext: Bool { pullToNext && nextStep != nil }
 
     var body: some View {
+        surface
+            .sheet(item: $taggingFavorite) { EntryTagsSheet(entry: $0) }
+            .sheet(item: $choosingCover) { favorite in
+                CoverPicker(favorite: favorite, pages: pages, headers: headers, start: pages.isEmpty ? nil : min(current ?? 0, pages.count - 1))
+            }
+            .onChange(of: followFavorites) { leftFavorites = false }
+    }
+
+    private var surface: some View {
         GeometryReader { geo in
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -69,8 +122,7 @@ struct ReaderView: View {
         .statusBarHidden(!overlay)
         .persistentSystemOverlays(overlay ? .automatic : .hidden)
         .preferredColorScheme(.dark)
-        .task(id: chapter.id) { await loadChapter() }
-        .sheet(item: $taggingFavorite) { EntryTagsSheet(entry: $0) }
+        .task(id: chapterKey) { await loadChapter() }
         .translationTask(translation) { session in await translator.serve(session) }
         .alert("Translation", isPresented: Binding(get: { translator.problem != nil }, set: { if !$0 { translator.problem = nil } }),
                presenting: translator.problem) { _ in
@@ -94,6 +146,7 @@ struct ReaderView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             deleteFinished()
             translateAhead?.cancel()
+            switching?.cancel()
             translator.stop()
             Task { await ImageLoader.shared.cancelPrefetch() }
         }
@@ -137,9 +190,15 @@ struct ReaderView: View {
         }
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $current)
-        .id(chapter.id)
+        .modifier(PullToNextModifier(vertical: vertical, enabled: pullsToNext && (current ?? 0) >= pages.count - 1, pull: pull) { finishAndGoOn() })
+        .id(chapterKey)
         .scrollIndicators(.hidden)
         .environment(\.layoutDirection, activeMode == .rightToLeft ? .rightToLeft : .leftToRight)
+        .overlay(alignment: .bottom) {
+            if let step = nextStep, pullToNext {
+                PullHint(pull: pull, title: title(of: step), symbol: symbol(of: step), inStrip: false).padding(.bottom, 96)
+            }
+        }
     }
 
     @ViewBuilder
@@ -151,10 +210,12 @@ struct ReaderView: View {
                 .environment(\.layoutDirection, .leftToRight)
                 .id(index)
         }
-        chapterEndCard
-            .frame(width: size.width, height: size.height)
-            .environment(\.layoutDirection, .leftToRight)
-            .id(pages.count)
+        if !pullsToNext {
+            chapterEndCard
+                .frame(width: size.width, height: size.height)
+                .environment(\.layoutDirection, .leftToRight)
+                .id(pages.count)
+        }
     }
 
     private func webtoon(size: CGSize) -> some View {
@@ -166,7 +227,7 @@ struct ReaderView: View {
                         .frame(width: size.width)
                         .id(index)
                 }
-                chapterEndCard
+                stripEnd
                     .frame(width: size.width, height: size.height * 0.6)
                     // A short last page never reaches the top of the screen, so seeing the end card is what counts.
                     .onScrollVisibilityChange(threshold: 0.4) { if $0 { saveProgress(pages.count) } }
@@ -175,8 +236,23 @@ struct ReaderView: View {
             .scrollTargetLayout()
         }
         .scrollPosition(id: $current, anchor: .top)
-        .id(chapter.id)
+        .modifier(PullToNextModifier(vertical: true, enabled: pullsToNext, pull: pull) { finishAndGoOn() })
+        .id(chapterKey)
         .scrollIndicators(.hidden)
+    }
+
+    /// The end of a webtoon strip.
+    @ViewBuilder
+    private var stripEnd: some View {
+        if pullsToNext, let step = nextStep {
+            VStack(spacing: 18) {
+                Text("End of \(chapter.displayTitle)").font(.footnote).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                PullHint(pull: pull, title: title(of: step), symbol: symbol(of: step), inStrip: true)
+            }
+            .padding(.horizontal, 32)
+        } else {
+            chapterEndCard
+        }
     }
 
     private var chapterEndCard: some View {
@@ -184,15 +260,27 @@ struct ReaderView: View {
             Text("End of \(chapter.displayTitle)")
                 .font(.headline)
                 .foregroundStyle(.white)
-            if let next = nextChapter {
+            if let step = nextStep {
                 Button {
-                    open(next)
+                    finishAndGoOn()
                 } label: {
-                    Label("Next: \(next.displayTitle)", systemImage: "chevron.forward")
+                    Label("Next: \(title(of: step))", systemImage: "chevron.forward")
                         .lineLimit(1)
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
+            } else if followsFavorites {
+                Text("That was your last favorite.")
+                    .foregroundStyle(.secondary)
+                if let next = nextChapter {
+                    Button("Continue with \(next.displayTitle)") {
+                        saveProgress(pages.count - 1)
+                        leftFavorites = true
+                        open(next)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                }
             } else {
                 Text("You're all caught up.")
                     .foregroundStyle(.secondary)
@@ -239,6 +327,10 @@ struct ReaderView: View {
 
                 Menu {
                     favoriteButtons
+                    if !session.queue.isEmpty {
+                        Toggle("Continue with Next Favorite", systemImage: "heart.text.square", isOn: $followFavorites)
+                    }
+                    Toggle("Scroll On to Next Chapter", systemImage: "arrow.down.to.line", isOn: $pullToNext)
                     Picker("Reading Mode", selection: Binding(get: { activeMode }, set: { mode = $0 })) {
                         ForEach(ReadingMode.allCases) { m in
                             Label(m.label, systemImage: m.symbol).tag(m)
@@ -259,8 +351,9 @@ struct ReaderView: View {
 
     @ViewBuilder
     private var favoriteButtons: some View {
-        if let favorite = favorites.first(where: { $0.chapterId == chapter.id }) {
+        if let favorite = favorites.first(where: { $0.key == chapterKey }) {
             Button("Favorite Tags…", systemImage: "tag") { taggingFavorite = favorite }
+            Button("Favorite Cover…", systemImage: "crop") { choosingCover = favorite }
             Button("Remove from Favorites", systemImage: "heart.slash") { context.delete(favorite) }
         } else {
             Button("Add Chapter to Favorites", systemImage: "heart") {
@@ -275,14 +368,14 @@ struct ReaderView: View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
                 Button {
-                    if let previousChapter { open(previousChapter) }
+                    if let step = previousStep { open(step) }
                 } label: {
                     Image(systemName: "backward.end.fill").frame(width: 22, height: 22)
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
-                .disabled(previousChapter == nil)
+                .disabled(previousStep == nil)
 
                 HStack(spacing: 12) {
                     if pages.count > 1 {
@@ -312,14 +405,14 @@ struct ReaderView: View {
                 .glassEffect(.regular, in: .capsule)
 
                 Button {
-                    if let nextChapter { open(nextChapter) }
+                    goOn()
                 } label: {
                     Image(systemName: "forward.end.fill").frame(width: 22, height: 22)
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
-                .disabled(nextChapter == nil)
+                .disabled(nextStep == nil)
             }
         }
         .padding(.horizontal)
@@ -362,6 +455,7 @@ struct ReaderView: View {
         let forward = activeMode == .rightToLeft ? location.x < third : location.x > width - third
         let backward = activeMode == .rightToLeft ? location.x > width - third : location.x < third
         if forward {
+            if pullsToNext, index >= pages.count - 1 { return goOn() }
             withAnimation(.snappy) { current = min(index + 1, pages.count) }
         } else if backward {
             withAnimation(.snappy) { current = max(index - 1, 0) }
@@ -370,23 +464,74 @@ struct ReaderView: View {
         }
     }
 
+    /// From the end of a chapter. A short last page may never have been the one at the top of the screen.
+    private func finishAndGoOn() {
+        saveProgress(pages.count - 1)
+        goOn()
+    }
+
+    private func goOn() {
+        if let step = nextStep { open(step) }
+    }
+
+    private func open(_ step: Step) {
+        switch step {
+        case .chapter(let chapter): open(chapter)
+        case .favorite(let index, let stop): open(stop, at: index)
+        }
+    }
+
     private func open(_ target: Chapter) {
         guard target.id != chapter.id else { return }
-        // Nothing of the old chapter may be left when the new one starts, or its page would be saved for the wrong one.
+        switching?.cancel()
+        leaveChapter()
+        chapter = target
+        deleteFinished()
+    }
+
+    /// Nothing of the old chapter may be left when the new one starts, or its page would be saved for the wrong one.
+    private func leaveChapter() {
         loading = true
         error = nil
         pages = []
         current = nil
         scrub = nil
         pendingStart = 0
-        chapter = target
-        deleteFinished()
+        pull.progress = 0
+    }
+
+    /// Goes on to another favorite, usually of another title.
+    private func open(_ stop: ReaderStop, at index: Int) {
+        leaveChapter()
+        session.queueIndex = index
+        switching?.cancel()
+        switching = Task {
+            let found = await ChapterPages.place(stop.chapter, mangaKey: stop.manga.key)
+            guard !Task.isCancelled else { return }
+            let sameTitle = session.manga.key == stop.manga.key
+            session.manga = stop.manga
+            session.chapters = found.chapters
+            chapter = found.chapter
+            deleteFinished()
+            guard !sameTitle else { return }
+            // Reading mode and translation belong to a title.
+            mode = nil
+            lastTouched = .distantPast
+            let translate = translator.titles.contains(stop.manga.key)
+            if translate, translation == nil {
+                setTranslating(true)
+            } else if !translate, translation != nil {
+                translateAhead?.cancel()
+                translator.stop()
+                translation = nil
+            }
+        }
     }
 
     private func loadChapter() async {
-        let target = chapter
+        let target = chapter, manga = session.manga, key = chapterKey
         // A slow answer for a chapter that is no longer open is dropped.
-        func stale() -> Bool { Task.isCancelled || chapter.id != target.id }
+        func stale() -> Bool { Task.isCancelled || chapterKey != key }
 
         // A downloaded chapter opens instantly and needs neither the network nor the source.
         if let local = DownloadManager.shared.localPages(mangaKey: session.manga.key, chapterId: target.id) {
@@ -397,29 +542,13 @@ struct ReaderView: View {
         loading = true
         error = nil
         pages = []
-        guard let source = await manager.loadedSource(id: session.manga.sourceId) else {
-            guard !stale() else { return }
-            error = "Source not installed."
-            loading = false
-            return
-        }
-        guard !stale() else { return }
         do {
-            let loaded: [Page]
-            var loadedHeaders: [String: String] = [:]
-            if let ready = preload.take(target.id) {
-                // The page list was fetched while you were reading the previous chapter.
-                loaded = ready.pages
-                loadedHeaders = ready.headers
-            } else {
-                loaded = try await source.pages(for: session.manga, chapter: target)
-                if let first = loaded.first, case .remote(let url, _) = first {
-                    loadedHeaders = await source.imageHeaders(for: url)
-                }
-            }
+            // The page list may have been fetched while you were reading the previous chapter.
+            let ready = preload.take(key)
+            let loaded = if let ready { ready } else { try await ChapterPages.load(manga: manga, chapter: target, manager: manager) }
             guard !stale() else { return }
-            headers = loadedHeaders
-            show(loaded)
+            headers = loaded.headers
+            show(loaded.pages)
         } catch {
             guard !stale() else { return }
             self.error = error.localizedDescription
@@ -454,26 +583,29 @@ struct ReaderView: View {
 
     /// Near the end of a chapter, fetch the next chapter's page list and its first pages so it opens instantly.
     private func preloadNextChapter() {
-        guard let next = nextChapter, let source, !preload.isBusy(next.id),
-              !DownloadManager.shared.isDownloaded(session.manga, next) else { return }
-        preload.start(next.id)
-        let manga = session.manga
+        guard let step = nextStep else { return }
+        let manga: Manga, next: Chapter
+        switch step {
+        case .chapter(let chapter): (manga, next) = (session.manga, chapter)
+        case .favorite(_, let stop): (manga, next) = (stop.manga, stop.chapter)
+        }
+        let key = "\(manga.key)|\(next.id)"
+        guard !preload.isBusy(key), !DownloadManager.shared.isDownloaded(manga, next) else { return }
+        preload.start(key)
         Task {
             do {
-                let loaded = try await source.pages(for: manga, chapter: next)
-                var nextHeaders: [String: String] = [:]
-                if let first = loaded.first, case .remote(let url, _) = first { nextHeaders = await source.imageHeaders(for: url) }
-                preload.finish(next.id, pages: loaded, headers: nextHeaders)
-                await ImageLoader.shared.warm(loaded, headers: nextHeaders)
+                let loaded = try await ChapterPages.load(manga: manga, chapter: next, manager: manager)
+                preload.finish(key, pages: loaded.pages, headers: loaded.headers)
+                await ImageLoader.shared.warm(loaded.pages, headers: loaded.headers)
             } catch {
-                preload.fail(next.id)
+                preload.fail(key)
             }
         }
     }
 
     private func saveProgress(_ index: Int) {
         guard !pages.isEmpty else { return }
-        let key = "\(session.manga.key)|\(chapter.id)"
+        let key = chapterKey
         let descriptor = FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.key == key })
         let record = (try? context.fetch(descriptor).first) ?? {
             let p = ChapterProgress(manga: session.manga, chapter: chapter)

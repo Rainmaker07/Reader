@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.10.0]
+
+### Added
+- Choose a part of any page as a favorite chapter's cover: touch and hold the favorite, or use the menu in the reader, then drag and pinch the page behind the frame.
+- Keep scrolling into the next chapter: pull past the end, feel the resistance, and let go. Settings › Reading › "Scroll On to Next Chapter" brings the page with the Next button back.
+- Chapters opened from Favorites go on to the next favorite, in the order shown on screen, instead of the title's next chapter. It can be turned off in Settings, in Favorites and in the reader.
+
+### Changed
+- Favorites looks like the library: a grid of covers with tag chips to filter by. The button at the top groups them by manga or by tag.
+
 ## [0.9.0]
 
 ### Added

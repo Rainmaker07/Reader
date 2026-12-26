@@ -29,8 +29,18 @@ struct ReaderApp: App {
 /// Everything needed to open the reader.
 struct ReaderSession: Identifiable {
     let id = UUID()
-    let manga: Manga
-    let chapters: [Chapter]
+    var manga: Manga
+    var chapters: [Chapter]
     let chapter: Chapter
     var startPage: Int = 0
+    /// Set when opened from the favorites: all of them, in the order they were on screen, and the place of this one.
+    var queue: [ReaderStop] = []
+    var queueIndex: Int = 0
+}
+
+/// A favorite chapter the reader can go on to.
+struct ReaderStop: Sendable {
+    let manga: Manga
+    let chapter: Chapter
+    var key: String { "\(manga.key)|\(chapter.id)" }
 }

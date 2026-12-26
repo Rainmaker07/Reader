@@ -244,6 +244,7 @@ struct Backup: Codable {
         var mangaData: Data?, chapterData: Data?
         var categoryIds: [String]
         var addedAt: Date
+        var coverData: Data?
     }
 
     struct Repository: Codable {
@@ -304,7 +305,8 @@ enum BackupManager {
         backup.favorites = ((try? context.fetch(FetchDescriptor<FavoriteChapter>())) ?? []).map {
             .init(key: $0.key, mangaKey: $0.mangaKey, sourceId: $0.sourceId, chapterId: $0.chapterId,
                   mangaTitle: $0.mangaTitle, chapterTitle: $0.chapterTitle, coverURLString: $0.coverURLString,
-                  mangaData: $0.mangaData, chapterData: $0.chapterData, categoryIds: $0.categoryIds, addedAt: $0.addedAt)
+                  mangaData: $0.mangaData, chapterData: $0.chapterData, categoryIds: $0.categoryIds, addedAt: $0.addedAt,
+                  coverData: $0.coverData)
         }
         return backup
     }
@@ -376,6 +378,7 @@ enum BackupManager {
         for item in backup.favorites ?? [] {
             if let favorite = existingFavorites[item.key] {
                 favorite.categoryIds = Array(Set(favorite.categoryIds + item.categoryIds))
+                if favorite.coverData == nil { favorite.coverData = item.coverData }
                 continue
             }
             context.insert(FavoriteChapter(record: item))

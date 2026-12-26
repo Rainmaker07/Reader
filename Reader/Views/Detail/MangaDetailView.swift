@@ -9,6 +9,7 @@ struct MangaDetailView: View {
     @Query private var progress: [ChapterProgress]
     @Query private var favorites: [FavoriteChapter]
     @State private var taggingFavorite: FavoriteChapter?
+    @State private var choosingCover: FavoriteChapter?
 
     @State private var manga: Manga
     @State private var chapters: [Chapter] = []
@@ -100,6 +101,7 @@ struct MangaDetailView: View {
         .sheet(item: $taggingFavorite) { favorite in
             EntryTagsSheet(entry: favorite)
         }
+        .sheet(item: $choosingCover) { CoverPicker(favorite: $0) }
     }
 
     // MARK: Sections
@@ -333,6 +335,7 @@ struct MangaDetailView: View {
         Group {
             if let favorite {
                 Button("Favorite Tags…", systemImage: "tag") { taggingFavorite = favorite }
+                Button("Favorite Cover…", systemImage: "crop") { choosingCover = favorite }
                 Button("Remove from Favorites", systemImage: "heart.slash") { context.delete(favorite) }
             } else {
                 Button("Add to Favorites", systemImage: "heart") {

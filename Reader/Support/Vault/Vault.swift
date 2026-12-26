@@ -584,6 +584,7 @@ final class Vault {
         MangaCoder.clear()
         CoverStore.forgetPictures()
         TranslationStore.forget()
+        FavoriteCovers.forget()
         try? FileManager.default.removeItem(at: LocalSource.coverCache)
         Task {
             await SearchCache.shared.clear()

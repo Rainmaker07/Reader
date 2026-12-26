@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @AppStorage("reader.mode") private var readerMode: ReadingMode = .rightToLeft
     @AppStorage("reader.useSourceMode") private var useSourceMode = true
+    @AppStorage("reader.pullToNext") private var pullToNext = true
+    @AppStorage("reader.followFavorites") private var followFavorites = true
     @AppStorage("reader.keepAwake") private var keepAwake = true
     @AppStorage("content.showAdult") private var showAdult = false
     @AppStorage(ContentAccess.hideInLibraryKey) private var hideAdultInLibrary = false
@@ -35,12 +37,14 @@ struct SettingsView: View {
                     ForEach(ReadingMode.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
                 }
                 Toggle("Let Sources Choose the Mode", isOn: $useSourceMode)
+                Toggle("Scroll On to Next Chapter", isOn: $pullToNext)
+                Toggle("Continue with Next Favorite", isOn: $followFavorites)
                 Toggle("Keep Screen Awake", isOn: $keepAwake)
                 Toggle("Open Keyboard in Browse", isOn: $searchKeyboard)
             } header: {
                 Text("Reading")
             } footer: {
-                Text("Some sources set a direction for a title, which then replaces your default mode. Turn this off to use your default instead. Webtoons always scroll from top to bottom.")
+                Text("Some sources set a direction for a title, which then replaces your default mode. Turn this off to use your default instead. Webtoons always scroll from top to bottom.\n\nPull past the end of a chapter to go on to the next one. With this off, a page with a Next button ends each chapter. Chapters opened from Favorites go on to the next favorite instead of the title's next chapter.")
             }
 
             Section {

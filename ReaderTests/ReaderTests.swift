@@ -501,22 +501,25 @@ final class FavoritesTests: XCTestCase {
         let all = [favorite("B", 10, tags: ["fun"]), favorite("A", 1), favorite("B", 2, tags: ["fun", "sad"]), favorite("C", 1, tags: ["deleted"])]
         let manga = FavoriteGroup.make(all, by: .manga, names: ["s|A": "Z"], tagOrder: [])
         XCTAssertEqual(manga.map(\.title), ["B", "C", "Z"])
-        XCTAssertEqual(manga[0].items.map(\.chapterId), ["2.0", "10.0"])
+        XCTAssertEqual(manga[0].cells.map(\.favorite.chapterId), ["2.0", "10.0"])
         let tags = FavoriteGroup.make(all, by: .tag, names: [:], tagOrder: ["sad", "fun", "empty"], tagNames: ["sad": "Sad", "fun": "Fun"])
         XCTAssertEqual(tags.map(\.title), ["Sad", "Fun", "No Tag"])
-        XCTAssertEqual(tags.map(\.items.count), [1, 2, 2])
+        XCTAssertEqual(tags.map(\.cells.count), [1, 2, 2])
     }
 
     @MainActor
     func testFavoritesSurviveABackup() throws {
         let from = ModelContext(try ContainerHost.make(inMemory: true)), to = ModelContext(try ContainerHost.make(inMemory: true))
-        from.insert(favorite("A", 1, tags: ["fun"]))
+        let kept = favorite("A", 1, tags: ["fun"])
+        kept.coverData = Data([1, 2, 3])
+        from.insert(kept)
         try from.save()
         let data = try JSONEncoder.iso.encode(BackupManager.libraryBackup(from))
         let result = BackupManager.merge(try JSONDecoder.iso.decode(Backup.self, from: data), into: to)
         XCTAssertEqual(result.favorites, 1)
         let restored = try XCTUnwrap(to.fetch(FetchDescriptor<FavoriteChapter>()).first)
         XCTAssertEqual(restored.categoryIds, ["fun"])
+        XCTAssertEqual(restored.coverData, Data([1, 2, 3]))
         XCTAssertEqual(restored.manga?.title, "A")
         XCTAssertEqual(restored.chapter?.number, 1)
     }
@@ -539,5 +542,53 @@ final class FavoritesTests: XCTestCase {
         XCTAssertEqual(parts.adult.favorites?.map(\.mangaTitle), ["hidden"])
         XCTAssertEqual(parts.sfw.categories.map(\.id), ["a"])
         XCTAssertEqual(parts.adult.titleKeys, ["s|hidden"])
+    }
+
+    @MainActor
+    func testReadingOrderFollowsTheScreen() {
+        let a = favorite("A", 21, tags: ["fun"]), b = favorite("B", 1, tags: ["fun", "sad"]), c = favorite("C", 3, tags: ["sad"])
+        let manga = FavoriteGroup.make([c, b, a], by: .manga, names: [:], tagOrder: []).flatMap(\.cells)
+        let first = FavoriteGroup.readingOrder(manga, from: manga[0].id)
+        XCTAssertEqual(first.favorites.map(\.mangaTitle), ["A", "B", "C"])
+        XCTAssertEqual(first.position, 0)
+        // "B" is listed under both tags. Opened from the second one, "C" comes next.
+        let tags = FavoriteGroup.make([a, b, c], by: .tag, names: [:], tagOrder: ["fun", "sad"]).flatMap(\.cells)
+        let opened = tags.last { $0.favorite.key == b.key }!
+        let order = FavoriteGroup.readingOrder(tags, from: opened.id)
+        XCTAssertEqual(order.favorites.map(\.mangaTitle), ["A", "B", "C"])
+        XCTAssertEqual(order.position, 1)
+    }
+
+    func testPullIsMeasuredPastTheEnd() {
+        func pull(_ offset: CGFloat, content: CGFloat = 3000, either: Bool = false) -> CGFloat {
+            PullToNext.overshoot(offset: offset, container: 800, content: content, before: 0, after: 0, eitherSide: either)
+        }
+        XCTAssertEqual(pull(2200), 0)
+        XCTAssertEqual(pull(2280), 80)
+        XCTAssertEqual(pull(-80), 0)
+        XCTAssertEqual(pull(-80, either: true), 80)
+        // A chapter shorter than the screen.
+        XCTAssertEqual(pull(50, content: 400), 50)
+    }
+
+    func testCoverIsCutFromThePage() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let page = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 1200), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 400, height: 600))
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 600, width: 400, height: 600))
+        }
+        let data = try XCTUnwrap(CoverCrop.cover(from: page, rect: CGRect(x: 100, y: 700, width: 200, height: 300)))
+        let cover = try XCTUnwrap(UIImage(data: data)?.cgImage)
+        XCTAssertEqual(cover.width, 480)
+        XCTAssertEqual(cover.height, 720)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        context?.draw(cover, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertGreaterThan(pixel[2], 200)
+        XCTAssertLessThan(pixel[0], 60)
     }
 }

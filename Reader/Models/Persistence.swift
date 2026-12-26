@@ -161,6 +161,9 @@ final class FavoriteChapter {
     /// Ids of the `LibraryCategory` rows this chapter belongs to.
     var categoryIds: [String] = []
     var addedAt: Date
+    /// A part of one of its pages, chosen as its cover (JPEG). Without one the title's cover is shown.
+    /// Kept in the database: a file next to it would be left behind, unencrypted, when the library is encrypted.
+    var coverData: Data?
 
     var displayTitle: String { "\(mangaTitle) – \(chapterTitle)" }
 
@@ -189,6 +192,7 @@ final class FavoriteChapter {
         chapterData = record.chapterData
         categoryIds = record.categoryIds
         addedAt = record.addedAt
+        coverData = record.coverData
     }
 
     var manga: Manga? { mangaData.flatMap { MangaCoder.decode($0) } }

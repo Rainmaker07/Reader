@@ -9,11 +9,21 @@ struct CoverCard: View {
     var badge: Int = 0
     /// Set for a library title, so its cover is kept on the device.
     var saved: Manga?
+    /// Shown instead of the cover at `coverURL`.
+    var picture: UIImage?
+    /// Colours of its tags.
+    var dots: [Color] = []
 
     var body: some View {
         Color.clear
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
-            .overlay { RemoteImage(url: coverURL, sourceId: sourceId, saved: saved) }
+            .overlay {
+                if let picture {
+                    Image(uiImage: picture).resizable().aspectRatio(contentMode: .fill)
+                } else {
+                    RemoteImage(url: coverURL, sourceId: sourceId, saved: saved)
+                }
+            }
             .overlay(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -34,6 +44,16 @@ struct CoverCard: View {
                 .background(
                     LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
                 )
+            }
+            .overlay(alignment: .topLeading) {
+                if !dots.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(dots.indices, id: \.self) { index in
+                            Circle().fill(dots[index]).strokeBorder(.white, lineWidth: 1.5).frame(width: 11, height: 11)
+                        }
+                    }
+                    .padding(8)
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if badge > 0 {
