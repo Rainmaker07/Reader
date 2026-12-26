@@ -98,11 +98,8 @@ struct LibraryView: View {
     var body: some View {
         let shelf = shelf
         ScrollView {
-            if shelf.entries.isEmpty, !access.restricted, !allEntries.isEmpty {
-                ContentUnavailableView("Nothing to Show", systemImage: "eye.slash",
-                                       description: Text("Your titles are hidden by a setting under Settings › Content."))
-                    .padding(.top, 80)
-            } else if shelf.entries.isEmpty {
+            if shelf.entries.isEmpty {
+                // Says the same when titles are only hidden, so the screen doesn't give that away.
                 ContentUnavailableView {
                     Label("Your Library Is Empty", systemImage: "books.vertical")
                 } description: {

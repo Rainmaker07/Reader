@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.11.2]
+
+### Changed
+- An empty Library screen no longer mentions hidden titles.
+
 ## [0.11.1]
 
 ### Changed
