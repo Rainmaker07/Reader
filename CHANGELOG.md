@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.11.3]
+
+### Fixed
+- Choosing a favorite's cover in a webtoon only showed the top of each long page. Long pages are now split, so every panel of the chapter is in the grid, and a tile opens at its own spot. The arrows go down a long page before moving to the next one.
+
 ## [0.11.2]
 
 ### Changed

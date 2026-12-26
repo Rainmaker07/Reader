@@ -603,17 +603,45 @@ final class FavoritesTests: XCTestCase {
         }
     }
 
+    /// Half red, half blue, so it shows where a tile was cut.
     @MainActor
-    func testTilesOfLongPagesAreSmallAndSharp() throws {
-        let tile = try ImageLoader.decodeTop(picture(800, 9000))
-        XCTAssertEqual(tile.size.width, 360, accuracy: 2)
-        XCTAssertEqual(tile.size.height, 540, accuracy: 3)
+    private func strip(_ width: CGFloat, _ height: CGFloat) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).jpegData(withCompressionQuality: 0.8) {
+            UIColor.red.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: width, height: height / 2))
+            UIColor.blue.setFill()
+            $0.fill(CGRect(x: 0, y: height / 2, width: width, height: height / 2))
+        }
     }
 
-    /// Every page of a chapter can be reached in the cover picker, not just the first rows.
     @MainActor
-    func testCoverPickerShowsEveryPage() async throws {
-        let pages = (0..<40).map { Page.data(picture(400 + CGFloat($0), 3000, CGFloat($0) / 40)) }
+    func testLongPagesAreCutIntoTiles() throws {
+        let long = try ImageLoader.decodeStrip(strip(800, 12_000))
+        XCTAssertEqual(long.size.width, 300, accuracy: 2)
+        XCTAssertEqual(CoverCrop.parts(of: long.size), 10)
+        func isRed(_ tile: UIImage) throws -> Bool {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            context?.draw(try XCTUnwrap(tile.cgImage), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return pixel[0] > pixel[2]
+        }
+        XCTAssertTrue(try isRed(CoverCrop.tile(of: long, part: 0)))
+        XCTAssertTrue(try isRed(CoverCrop.tile(of: long, part: 4)))
+        XCTAssertFalse(try isRed(CoverCrop.tile(of: long, part: 5)))
+        XCTAssertFalse(try isRed(CoverCrop.tile(of: long, part: 9)))
+        // An ordinary page stays one tile.
+        XCTAssertEqual(CoverCrop.parts(of: CGSize(width: 1000, height: 1500)), 1)
+        XCTAssertEqual(CoverCrop.parts(of: CGSize(width: 1000, height: 1600)), 1)
+        XCTAssertEqual(CoverCrop.parts(of: CGSize(width: 1600, height: 1000)), 1)
+    }
+
+    /// A webtoon chapter: nine long strips are far more than nine tiles, and all of them can be reached.
+    @MainActor
+    func testCoverPickerShowsEveryPartOfAWebtoon() async throws {
+        let pages = (0..<9).map { Page.data(strip(600 + CGFloat($0), 9_000)) }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: CoverPicker(favorite: favorite("A", 1, tags: []), pages: pages)
@@ -624,17 +652,22 @@ final class FavoritesTests: XCTestCase {
             if let found = view as? UIScrollView { return found }
             return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
         }
-        for _ in 0..<100 {
+        // Ten tiles for each strip, in as many columns as fit.
+        let columns = ((window.bounds.width - 32 + 10) / 110).rounded(.down)
+        let width = (window.bounds.width - 32 + 10) / columns - 10
+        let expected = (90 / columns).rounded(.up) * (min(width, 160) * 1.5 + 10)
+        var height: CGFloat = 0
+        for _ in 0..<200 {
             if let scroll = scrollView(in: window) {
-                let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
-                let next = min(scroll.contentOffset.y + 400, end)
+                height = scroll.contentSize.height
+                let end = height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+                let next = min(scroll.contentOffset.y + 300, end)
                 if next > scroll.contentOffset.y { scroll.setContentOffset(CGPoint(x: 0, y: next), animated: false) }
             }
             try await Task.sleep(for: .milliseconds(100))
-            if pages.allSatisfy({ ImageLoader.shared.cachedThumbnail(for: $0) != nil }) { return }
+            if height > expected * 0.9 { return }
         }
-        let missing = pages.indices.filter { ImageLoader.shared.cachedThumbnail(for: pages[$0]) == nil }
-        XCTFail("Pages never shown: \(missing.map { $0 + 1 })")
+        XCTFail("The grid is \(height) points high instead of about \(expected)")
     }
 }
 

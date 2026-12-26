@@ -1,22 +1,33 @@
 import SwiftUI
 import UIKit
 
-/// Picks a part of one of a favorite chapter's pages as its cover: first the page, then the part.
+/// Picks a part of one of a favorite chapter's pages as its cover: first roughly from tiles, then exactly.
 struct CoverPicker: View {
     let favorite: FavoriteChapter
     @Environment(\.dismiss) private var dismiss
     @Environment(SourceManager.self) private var manager
     @State private var pages: [Page]
     @State private var headers: [String: String]
-    @State private var path: [Int]
+    @State private var path: [Spot]
+    /// How many tiles each page takes, known once it is loaded. A webtoon's pages are long strips with many panels.
+    @State private var parts: [Int: Int] = [:]
     @State private var error: String?
+
+    struct Spot: Hashable {
+        var page: Int
+        var part = 0
+    }
+
+    private var spots: [Spot] {
+        pages.indices.flatMap { page in (0..<parts[page, default: 1]).map { Spot(page: page, part: $0) } }
+    }
 
     /// The reader hands over the pages it has open and starts with the one being read.
     init(favorite: FavoriteChapter, pages: [Page] = [], headers: [String: String] = [:], start: Int? = nil) {
         self.favorite = favorite
         _pages = State(initialValue: pages)
         _headers = State(initialValue: headers)
-        _path = State(initialValue: start.map { [$0] } ?? [])
+        _path = State(initialValue: start.map { [Spot(page: $0)] } ?? [])
     }
 
     private let columns = [GridItem(.adaptive(minimum: 100, maximum: 160), spacing: 10)]
@@ -37,9 +48,11 @@ struct CoverPicker: View {
                     ProgressView().padding(60)
                 } else {
                     LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(pages.indices, id: \.self) { index in
-                            NavigationLink(value: index) {
-                                PageThumbnail(page: pages[index], number: index + 1, headers: headers)
+                        ForEach(spots, id: \.self) { spot in
+                            NavigationLink(value: spot) {
+                                PageTile(page: pages[spot.page], spot: spot, headers: headers) { count in
+                                    if parts[spot.page] != count { parts[spot.page] = count }
+                                }
                             }
                             .buttonStyle(.plain)
                         }
@@ -47,7 +60,7 @@ struct CoverPicker: View {
                     .padding()
                 }
             }
-            .navigationTitle("Choose a Page")
+            .navigationTitle("Choose a Panel")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -60,9 +73,9 @@ struct CoverPicker: View {
                     }
                 }
             }
-            .navigationDestination(for: Int.self) { index in
-                if pages.indices.contains(index) {
-                    CoverCropView(pages: pages, headers: headers, start: index) { data in
+            .navigationDestination(for: Spot.self) { spot in
+                if pages.indices.contains(spot.page) {
+                    CoverCropView(pages: pages, headers: headers, start: spot) { data in
                         favorite.coverData = data
                         dismiss()
                     }
@@ -83,6 +96,7 @@ struct CoverPicker: View {
         do {
             let loaded = try await ChapterPages.load(manga: manga, chapter: chapter, manager: manager)
             headers = loaded.headers
+            parts = [:]
             pages = loaded.pages
             if pages.isEmpty { error = "This chapter has no pages." }
         } catch {
@@ -91,28 +105,30 @@ struct CoverPicker: View {
     }
 }
 
-private struct PageThumbnail: View {
+/// One cover-shaped part of a page.
+private struct PageTile: View {
     let page: Page
-    let number: Int
+    let spot: CoverPicker.Spot
     let headers: [String: String]
+    /// Told how many tiles the page takes.
+    let found: (Int) -> Void
     @State private var image: UIImage?
     @State private var failed = false
 
     var body: some View {
         Color.secondary.opacity(0.15)
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
-            // From the top: the start of a long strip says more than its middle.
-            .overlay(alignment: .top) {
+            .overlay {
                 if let image {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
                 } else if failed {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary).padding(.top, 50)
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
                 } else {
-                    ProgressView().padding(.top, 50)
+                    ProgressView()
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                Text("\(number)").font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.white)
+                Text("\(spot.page + 1)").font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.white)
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(.black.opacity(0.6), in: .capsule)
                     .padding(6)
@@ -120,6 +136,8 @@ private struct PageThumbnail: View {
             .clipShape(.rect(cornerRadius: 10, style: .continuous))
             .contentShape(.rect(cornerRadius: 10))
             .task(id: page) { await load() }
+            // The strip it is cut from is only kept in memory while it is on screen.
+            .onDisappear { image = nil }
     }
 
     private func load() async {
@@ -129,8 +147,10 @@ private struct PageThumbnail: View {
         for attempt in 0..<2 {
             if attempt > 0 { try? await Task.sleep(for: .seconds(1)) }
             if Task.isCancelled { return }
-            if let loaded = try? await ImageLoader.shared.thumbnail(for: page, headers: headers) {
-                image = loaded
+            if let strip = try? await ImageLoader.shared.strip(for: page, headers: headers) {
+                if Task.isCancelled { return }
+                image = CoverCrop.tile(of: strip, part: spot.part)
+                found(CoverCrop.parts(of: strip.size))
                 return
             }
         }
@@ -143,23 +163,23 @@ private struct CoverCropView: View {
     let pages: [Page]
     let headers: [String: String]
     let save: (Data) -> Void
-    @State private var index: Int
+    @State private var spot: CoverPicker.Spot
     @State private var image: UIImage?
     @State private var failed: String?
     @State private var frame = CropFrame()
 
-    init(pages: [Page], headers: [String: String], start: Int, save: @escaping (Data) -> Void) {
+    init(pages: [Page], headers: [String: String], start: CoverPicker.Spot, save: @escaping (Data) -> Void) {
         self.pages = pages
         self.headers = headers
         self.save = save
-        _index = State(initialValue: start)
+        _spot = State(initialValue: start)
     }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let image {
-                CropArea(image: image, frame: frame).id(index).ignoresSafeArea(edges: .bottom)
+                CropArea(image: image, part: spot.part, frame: frame).id(spot.page).ignoresSafeArea(edges: .bottom)
             } else if let failed {
                 VStack(spacing: 12) {
                     Text(failed).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.center)
@@ -181,10 +201,10 @@ private struct CoverCropView: View {
                 .disabled(image == nil)
             }
         }
-        .task(id: index) { await load() }
+        .task(id: spot.page) { await load() }
     }
 
-    /// Steps through all pages of the chapter without going back to the grid.
+    /// Steps through the whole chapter without going back to the grid: down a long page first, then to the next one.
     private var pageBar: some View {
         VStack(spacing: 10) {
             Text("Drag and pinch until the part you want fills the frame")
@@ -193,11 +213,9 @@ private struct CoverCropView: View {
                 .background(.black.opacity(0.6), in: .capsule)
                 .allowsHitTesting(false)
             HStack(spacing: 14) {
-                Button("Previous Page", systemImage: "chevron.left") { index -= 1 }
-                    .disabled(index <= 0)
-                Text("\(index + 1) of \(pages.count)").font(.footnote.monospacedDigit()).foregroundStyle(.white)
-                Button("Next Page", systemImage: "chevron.right") { index += 1 }
-                    .disabled(index >= pages.count - 1)
+                Button("Back", systemImage: "chevron.up") { step(-1) }
+                Text("Page \(spot.page + 1) of \(pages.count)").font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                Button("Forward", systemImage: "chevron.down") { step(1) }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.glass)
@@ -205,11 +223,18 @@ private struct CoverCropView: View {
         .padding(.bottom, 12)
     }
 
+    private func step(_ direction: Int) {
+        if image != nil, frame.step?(direction) == true { return }
+        guard pages.indices.contains(spot.page + direction) else { return }
+        // Going back arrives at the end of the page before.
+        spot = .init(page: spot.page + direction, part: direction > 0 ? 0 : .max)
+    }
+
     private func load() async {
         image = nil
         failed = nil
         do {
-            let loaded = try await ImageLoader.shared.image(for: pages[index], headers: headers)
+            let loaded = try await ImageLoader.shared.image(for: pages[spot.page], headers: headers)
             if !Task.isCancelled { image = loaded }
         } catch {
             if !Task.isCancelled { failed = error.localizedDescription }
@@ -219,6 +244,22 @@ private struct CoverCropView: View {
 
 enum CoverCrop {
     static let size = CGSize(width: 480, height: 720)
+
+    /// How many cover-shaped parts, one below the other, it takes to show a whole picture.
+    static func parts(of size: CGSize) -> Int {
+        guard size.width > 0 else { return 1 }
+        // A sliver left at the end isn't worth its own tile: it can still be reached while framing.
+        return max(1, Int((size.height / (size.width * 1.5) - 0.1).rounded(.up)))
+    }
+
+    static func tile(of strip: UIImage, part: Int) -> UIImage {
+        guard let whole = strip.cgImage else { return strip }
+        let width = CGFloat(whole.width), height = (width * 1.5).rounded()
+        guard CGFloat(whole.height) > height else { return strip }
+        // The last one ends where the picture does.
+        let top = min(CGFloat(part) * height, CGFloat(whole.height) - height)
+        return whole.cropping(to: CGRect(x: 0, y: top, width: width, height: height)).map { UIImage(cgImage: $0) } ?? strip
+    }
 
     /// Cuts a part (in the picture's points) out as a small cover.
     static func cover(from image: UIImage, rect: CGRect) -> Data? {
@@ -234,18 +275,23 @@ enum CoverCrop {
     }
 }
 
-/// Lets the Save button ask the view below what is in the frame.
+/// Lets the buttons talk to the view below.
 private final class CropFrame {
     var selection: (() -> CGRect)?
+    /// Moves up or down by one frame. False when it is at the end already.
+    var step: ((Int) -> Bool)?
 }
 
 private struct CropArea: UIViewRepresentable {
     let image: UIImage
+    /// Where to start.
+    let part: Int
     let frame: CropFrame
 
     func makeUIView(context: Context) -> CropView {
-        let view = CropView(image: image)
+        let view = CropView(image: image, part: part)
         frame.selection = { [weak view] in view?.selection ?? .zero }
+        frame.step = { [weak view] in view?.step($0) ?? false }
         return view
     }
 
@@ -260,8 +306,10 @@ private final class CropView: UIView, UIScrollViewDelegate {
     private let border = CAShapeLayer()
     private var laidOut = CGSize.zero
     private var opening = CGRect.zero
+    private let part: Int
 
-    init(image: UIImage) {
+    init(image: UIImage, part: Int) {
+        self.part = part
         picture = UIImageView(image: image)
         super.init(frame: .zero)
         clipsToBounds = true
@@ -304,7 +352,8 @@ private final class CropView: UIView, UIScrollViewDelegate {
         scroll.minimumZoomScale = fill
         scroll.maximumZoomScale = fill * 8
         scroll.zoomScale = fill
-        scroll.contentOffset = CGPoint(x: (image.width * fill - opening.width) / 2 - opening.minX, y: -opening.minY)
+        scroll.contentOffset = CGPoint(x: (image.width * fill - opening.width) / 2 - opening.minX,
+                                       y: min(CGFloat(part) * opening.height, image.height * fill - opening.height) - opening.minY)
 
         let hole = UIBezierPath(roundedRect: opening, cornerRadius: 14)
         let path = UIBezierPath(rect: bounds)
@@ -314,6 +363,15 @@ private final class CropView: UIView, UIScrollViewDelegate {
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+
+    func step(_ direction: Int) -> Bool {
+        let top = -opening.minY, bottom = max(top, scroll.contentSize.height - opening.maxY)
+        let now = scroll.contentOffset.y
+        guard direction > 0 ? now < bottom - 1 : now > top + 1 else { return false }
+        let next = min(max(now + CGFloat(direction) * opening.height, top), bottom)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: next), animated: true)
+        return true
+    }
 
     /// The part of the picture inside the frame.
     var selection: CGRect {
