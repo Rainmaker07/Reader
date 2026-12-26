@@ -5,6 +5,7 @@ struct HistoryView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \ChapterProgress.updatedAt, order: .reverse) private var allRecords: [ChapterProgress]
     @State private var clearing = false
+    @AppStorage(PrivateReading.key) private var privately = false
     /// The key and name of the title to remove, not a record: that is gone before the question has closed.
     @State private var removing: (key: String, title: String)?
     private let access = ContentAccess.shared
@@ -23,6 +24,13 @@ struct HistoryView: View {
     var body: some View {
         let records = records
         List {
+            if privately {
+                Section {
+                    Label("Private Reading is on. New reading isn't recorded.", systemImage: "eyeglasses")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
             ForEach(grouped(records), id: \.day) { group in
                 Section {
                     ForEach(group.items) { record in
@@ -46,12 +54,13 @@ struct HistoryView: View {
         }
         .navigationTitle("History")
         .toolbar {
-            if !records.isEmpty {
-                Menu {
+            Menu {
+                Toggle("Private Reading", systemImage: "eyeglasses", isOn: $privately)
+                if !records.isEmpty {
                     Button("Clear History…", systemImage: "trash", role: .destructive) { clearing = true }
-                } label: {
-                    Image(systemName: "ellipsis")
                 }
+            } label: {
+                Image(systemName: "ellipsis")
             }
         }
         .confirmationDialog("Clear all history?", isPresented: $clearing, titleVisibility: .visible) {

@@ -96,6 +96,45 @@ struct EntryTagsSheet<Item: Taggable>: View {
     }
 }
 
+/// Gives several titles a tag at once, or takes it from all of them.
+struct ManyTagsSheet: View {
+    let entries: [LibraryEntry]
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \LibraryCategory.order) private var tags: [LibraryCategory]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if tags.isEmpty {
+                    Text("Make tags with Edit Tags in the library menu first.").foregroundStyle(.secondary)
+                }
+                ForEach(tags) { tag in
+                    let count = entries.filter { $0.categoryIds.contains(tag.id) }.count
+                    Button {
+                        let add = count < entries.count
+                        for entry in entries {
+                            if !add { entry.categoryIds.removeAll { $0 == tag.id } }
+                            else if !entry.categoryIds.contains(tag.id) { entry.categoryIds.append(tag.id) }
+                        }
+                    } label: {
+                        HStack {
+                            Image(systemName: "square.grid.2x2").foregroundStyle(TagColor.color(tag.colorName))
+                            Text(tag.name).foregroundStyle(.primary)
+                            Spacer()
+                            // A line means only some of them have it.
+                            if count > 0 { Image(systemName: count == entries.count ? "checkmark" : "minus").foregroundStyle(.tint) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("\(entries.count) Title\(entries.count == 1 ? "" : "s")")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 struct ColorRow: View {
     @Binding var selection: String
 

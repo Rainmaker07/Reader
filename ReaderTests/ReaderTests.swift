@@ -720,14 +720,15 @@ final class UpdateTests: XCTestCase {
     @MainActor
     func testNewChaptersAreCountedById() {
         let old = chapters("3", "2", "1")
-        XCTAssertEqual(LibraryUpdater.gained(chapters("4", "3", "2", "1"), since: old, lastCount: 3), 1)
+        func count(_ new: [Chapter], since old: [Chapter]?, last: Int) -> Int { LibraryUpdater.gained(new, since: old, lastCount: last).count }
+        XCTAssertEqual(LibraryUpdater.gained(chapters("4", "3", "2", "1"), since: old, lastCount: 3).map(\.id), ["4"])
         // One taken away as another came.
-        XCTAssertEqual(LibraryUpdater.gained(chapters("4", "3", "2"), since: old, lastCount: 3), 1)
-        XCTAssertEqual(LibraryUpdater.gained(old, since: old, lastCount: 3), 0)
+        XCTAssertEqual(count(chapters("4", "3", "2"), since: old, last: 3), 1)
+        XCTAssertEqual(count(old, since: old, last: 3), 0)
         // Never checked before, no saved list, and a source that changed all its ids.
-        XCTAssertEqual(LibraryUpdater.gained(old, since: nil, lastCount: 0), 0)
-        XCTAssertEqual(LibraryUpdater.gained(old, since: nil, lastCount: 2), 1)
-        XCTAssertEqual(LibraryUpdater.gained(chapters("c", "b", "a"), since: old, lastCount: 3), 0)
+        XCTAssertEqual(count(old, since: nil, last: 0), 0)
+        XCTAssertEqual(count(old, since: nil, last: 2), 1)
+        XCTAssertEqual(count(chapters("c", "b", "a"), since: old, last: 3), 0)
     }
 
     func testRepeatsAreDropped() {
@@ -745,3 +746,155 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(Set(result.entries[0].categoryIds), ["x", "c"])
     }
 }
+
+final class FeatureTests: XCTestCase {
+    private func chapter(_ id: String, _ number: Double?, volume: Double? = nil, group: String? = nil) -> Chapter {
+        Chapter(id: id, number: number, volume: volume, scanlator: group)
+    }
+
+    func testContinueGoesOnAfterTheLastFinishedChapter() {
+        let list = [chapter("3", 3), chapter("2", 2), chapter("1", 1)]
+        XCTAssertEqual(list.toContinue(from: [])?.chapter.id, "1")
+        let manga = Manga(sourceId: "s", id: "m", title: "T")
+        let second = ChapterProgress(manga: manga, chapter: list[1])
+        second.page = 4
+        XCTAssertEqual(list.toContinue(from: [second])?.page, 4)
+        second.completed = true
+        XCTAssertEqual(list.toContinue(from: [second])?.chapter.id, "3")
+    }
+
+    func testHiddenGroupsAreLeftOut() {
+        let list = [chapter("a", 1, group: "X"), chapter("b", 1, group: " Y "), chapter("c", 2)]
+        XCTAssertEqual(list.without(groups: ["Y", ""]).map(\.id), ["a"])
+        XCTAssertEqual(list.without(groups: [String]()).count, 3)
+    }
+
+    @MainActor
+    func testMovingKeepsProgressTagsAndFavorites() throws {
+        let context = ModelContext(try ContainerHost.make(inMemory: true))
+        let old = Manga(sourceId: "a", id: "m", title: "Old"), new = Manga(sourceId: "b", id: "n", title: "New")
+        let entry = LibraryEntry(manga: old)
+        entry.categoryIds = ["tag"]
+        entry.customTitle = "Mine"
+        context.insert(entry)
+        let read = ChapterProgress(manga: old, chapter: chapter("1", 1))
+        read.completed = true
+        context.insert(read)
+        let missing = ChapterProgress(manga: old, chapter: chapter("9", 9))
+        context.insert(missing)
+        context.insert(FavoriteChapter(manga: old, chapter: chapter("1", 1)))
+        try context.save()
+
+        let chapters = [chapter("y", 2), chapter("x", 1, volume: 1)]
+        let plan = SourceMove.plan(for: old.key, to: chapters, context: context)
+        XCTAssertEqual(plan.movable, 1)
+        SourceMove.move(entry, to: new, chapters: chapters, plan: plan, context: context)
+
+        let entries = try context.fetch(FetchDescriptor<LibraryEntry>())
+        XCTAssertEqual(entries.map(\.key), [new.key])
+        XCTAssertEqual(entries.first?.categoryIds, ["tag"])
+        XCTAssertEqual(entries.first?.customTitle, "Mine")
+        XCTAssertEqual(entries.first?.unreadCount, 1)
+        let progress = try context.fetch(FetchDescriptor<ChapterProgress>())
+        XCTAssertEqual(Set(progress.map(\.key)), ["\(new.key)|x", "\(old.key)|9"])
+        XCTAssertEqual(progress.first { $0.chapterId == "x" }?.completed, true)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<FavoriteChapter>()).map(\.key), ["\(new.key)|x"])
+    }
+
+    func testChaptersAreMatchedByNumberAndVolume() {
+        let new = [chapter("v1c1", 1, volume: 1), chapter("v2c1", 1, volume: 2), chapter("c2", 2)]
+        let places = [SourceMove.Place(id: "a", number: 1, volume: 2), SourceMove.Place(id: "b", number: 2, volume: 1),
+                      SourceMove.Place(id: "c", number: 1, volume: 3), SourceMove.Place(id: "d", number: 1)]
+        let found = SourceMove.match(places, to: new).mapValues { $0.map(\.id) }
+        XCTAssertEqual(found, ["a": ["v2c1"], "b": ["c2"], "d": ["v1c1", "v2c1"]])
+    }
+
+    func testBordersAreFound() {
+        let width = 100, height = 120
+        var gray = [UInt8](repeating: 255, count: width * height)
+        for y in 20..<100 { for x in 10..<90 { gray[y * width + x] = 90 } }
+        XCTAssertEqual(BorderCrop.area(gray: gray, width: width, height: height), CGRect(x: 8, y: 18, width: 84, height: 84))
+        XCTAssertNil(BorderCrop.area(gray: [UInt8](repeating: 255, count: width * height), width: width, height: height))
+        XCTAssertNil(BorderCrop.area(gray: [UInt8](repeating: 120, count: width * height), width: width, height: height))
+    }
+
+    @MainActor
+    func testReadingIsCountedOnceAndIdleTimeIsCut() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let clock = ReadingClock()
+        clock.turned(to: 0, of: "c", at: start)
+        clock.turned(to: 1, of: "c", at: start + 10)
+        clock.turned(to: 0, of: "c", at: start + 20)
+        clock.finished("c")
+        clock.finished("c")
+        clock.rest(at: start + 1000)
+        let read = clock.take()
+        XCTAssertEqual(read.pages, 2)
+        XCTAssertEqual(read.chapters, 1)
+        XCTAssertEqual(read.seconds, 20 + Int(ReadingClock.longestPage))
+    }
+
+    func testStreaksAndTheLastDays() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let now = ReadingStats.date(of: "2026-03-10", calendar: calendar)!
+        let stats = ReadingStats(["2026-03-01", "2026-03-02", "2026-03-03", "2026-03-08", "2026-03-09"].map {
+            ($0, 5, 1, 60)
+        }, calendar: calendar)
+        XCTAssertEqual(stats.streaks(now: now).current, 2)
+        XCTAssertEqual(stats.streaks(now: now).longest, 3)
+        XCTAssertEqual(stats.last(3, from: now).map(\.pages), [5, 5, 0])
+    }
+
+    @MainActor
+    func testTitleChoicesAndDaysSurviveABackup() throws {
+        let from = ModelContext(try ContainerHost.make(inMemory: true)), to = ModelContext(try ContainerHost.make(inMemory: true))
+        let manga = Manga(sourceId: "s", id: "m", title: "T")
+        TitleSettings.edit(manga, in: from) { $0.mode = .vertical; $0.hiddenGroups = ["X"] }
+        let day = ReadingDay(day: "2026-03-01")
+        day.pages = 7
+        from.insert(day)
+        try from.save()
+        let data = try JSONEncoder.iso.encode(BackupManager.libraryBackup(from))
+        BackupManager.merge(try JSONDecoder.iso.decode(Backup.self, from: data), into: to)
+        BackupManager.merge(try JSONDecoder.iso.decode(Backup.self, from: data), into: to)
+        XCTAssertEqual(TitleSettings.find(manga.key, in: to)?.mode, .vertical)
+        XCTAssertEqual(TitleSettings.find(manga.key, in: to)?.hiddenGroups, ["X"])
+        XCTAssertEqual(try to.fetch(FetchDescriptor<ReadingDay>()).map(\.pages), [7])
+    }
+
+    func testOnlyKnownSettingsAreRestored() {
+        let name = "settings-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: "reader.cropBorders")
+        defaults.set("secret", forKey: "not.a.setting")
+        XCTAssertEqual(AppSettings.snapshot(defaults), ["reader.cropBorders": .bool(true)])
+        XCTAssertEqual(AppSettings.apply(["reader.cropBorders": .bool(false), "not.a.setting": .text("x"), "reader.mode": .bool(true)],
+                                         to: defaults), 1)
+        XCTAssertFalse(defaults.bool(forKey: "reader.cropBorders"))
+    }
+
+    func testPageLanguages() {
+        XCTAssertEqual(PageLanguage(code: "ja"), .japanese)
+        XCTAssertEqual(PageLanguage(code: "zh-HK"), .traditionalChinese)
+        XCTAssertNil(PageLanguage(code: "en"))
+        XCTAssertTrue(PageLanguage.japanese.isWritten(in: "こんにちは"))
+        XCTAssertFalse(PageLanguage.korean.isWritten(in: "こんにちは"))
+    }
+
+    /// Japanese is written in columns, read from right to left.
+    func testColumnsAreReadRightToLeft() {
+        func column(_ text: String, x: CGFloat) -> TextLine { TextLine(text: text, box: CGRect(x: x, y: 10, width: 20, height: 100)) }
+        let groups = BubbleLayout.groupsWithColumns([column("うえ", x: 40), column("した", x: 64)])
+        XCTAssertEqual(groups.map { $0.map(\.text) }, [["した", "うえ"]])
+    }
+
+    @MainActor
+    func testZoomKeepsThePlaceUnderTheFingers() {
+        XCTAssertEqual(StripControl.shift(finger: 100, from: 0, scale: 1, to: 2, width: 400), -100)
+        XCTAssertEqual(StripControl.shift(finger: 200, from: 0, scale: 1, to: 3, width: 400), -400)
+        XCTAssertEqual(StripControl.clamp(50, scale: 1, length: 400), 0)
+    }
+}
+

@@ -58,7 +58,7 @@ final class BubbleLayer: UIView {
             label.clipsToBounds = true
             // Sharp when the page is zoomed in, too.
             label.contentScaleFactor = max(traitCollection.displayScale, 2) * 2
-            label.accessibilityHint = "Translated from Korean"
+            label.accessibilityHint = "Translated"
             addSubview(label)
             return label
         }
@@ -79,11 +79,19 @@ final class BubbleLayer: UIView {
                 x: picture.minX + bubble.box.minX * picture.width, y: picture.minY + bubble.box.minY * picture.height,
                 width: bubble.box.width * picture.width, height: bubble.box.height * picture.height)
             let largest = min(max(bubble.lineHeight * picture.width * 0.9, 9), 28)
-            let (frame, size) = Self.fit(bubble.text, in: box, inside: picture, largest: largest)
+            let (frame, size) = Self.fit(bubble.text, in: Self.widened(box, inside: picture), inside: picture, largest: largest)
             label.frame = frame
             label.font = Self.font(size)
             label.layer.cornerRadius = min(8, frame.height / 4)
         }
+    }
+
+    /// A column of Japanese or Chinese is too narrow for English words, but the bubble around it is wider than the text.
+    static func widened(_ box: CGRect, inside page: CGRect) -> CGRect {
+        guard box.height > box.width * 1.6 else { return box }
+        let width = min(box.height / 1.6, box.width * 2.2)
+        let wide = CGRect(x: box.midX - width / 2, y: box.minY, width: width, height: box.height).intersection(page)
+        return wide.isNull ? box : wide
     }
 
     static func font(_ size: CGFloat) -> UIFont { .systemFont(ofSize: size, weight: .semibold) }

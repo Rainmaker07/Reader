@@ -10,7 +10,8 @@ import SwiftData
 @Observable
 final class ContainerHost {
     static let shared = ContainerHost()
-    nonisolated static let schema = Schema([LibraryEntry.self, ChapterProgress.self, LibraryCategory.self, FavoriteChapter.self])
+    nonisolated static let schema = Schema([LibraryEntry.self, ChapterProgress.self, LibraryCategory.self, FavoriteChapter.self,
+                                            TitleSettings.self, ReadingDay.self])
 
     private(set) var container: ModelContainer
     /// Changes whenever the container is replaced, so the interface rebuilds against the new one.

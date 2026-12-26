@@ -14,11 +14,6 @@ struct DownloadsView: View {
 
     private let access = ContentAccess.shared
 
-    /// A queued or failed chapter's id starts with its source id (`source|manga|chapter`).
-    private func isVisible(id: String) -> Bool {
-        access.allows(sourceId: String(id.split(separator: "|").first ?? ""))
-    }
-
     private var groups: [MangaGroup] {
         Dictionary(grouping: downloads.records.values.filter { access.allows($0) }, by: \.mangaKey)
             .map { key, records in
@@ -28,9 +23,9 @@ struct DownloadsView: View {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    private var activeIds: [String] { downloads.activeIds.filter { isVisible(id: $0) } }
+    private var activeIds: [String] { downloads.activeIds.filter { downloads.isVisible($0) } }
 
-    private var failedIds: [String] { downloads.errors.keys.filter { isVisible(id: $0) }.sorted() }
+    private var failedIds: [String] { downloads.errors.keys.filter { downloads.isVisible($0) }.sorted() }
 
     var body: some View {
         let groups = groups, activeIds = activeIds, failedIds = failedIds
@@ -42,7 +37,7 @@ struct DownloadsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(downloads.titles[id] ?? id).lineLimit(2)
                             if state.isQueued {
-                                Text("Waiting…").font(.caption).foregroundStyle(.secondary)
+                                Text(downloads.waitsForWifi(id) ? "Waiting for Wi-Fi…" : "Waiting…").font(.caption).foregroundStyle(.secondary)
                             } else {
                                 ProgressView(value: Double(state.done), total: Double(max(state.total, 1)))
                                 Text("\(state.done) of \(state.total) pages").font(.caption).foregroundStyle(.secondary)
@@ -133,7 +128,7 @@ struct DownloadsView: View {
                     Button("Delete All Downloads", role: .destructive) { confirmDeleteAll = true }
                 }
             } footer: {
-                Text("Downloaded chapters can be read with no connection. Open a title and use the download button next to a chapter.")
+                Text("Downloaded chapters can be read with no connection. Open a title and use the download button next to a chapter. New chapters can be downloaded by themselves: see Settings \u{203A} Downloads & Updates.")
             }
         }
         .navigationTitle("Downloads")

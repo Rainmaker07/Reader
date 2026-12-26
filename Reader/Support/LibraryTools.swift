@@ -26,13 +26,14 @@ enum LibraryUpdater {
         chapters.filter { !read.contains($0.id) }.count
     }
 
-    /// How many chapters are new. A source can take one away as it adds another, so ids are compared, not just counts.
+    /// The chapters that are new. A source can take one away as it adds another, so ids are compared, not just counts.
     /// Without the last list, or when nothing in it is still there (the source changed its ids), the counts decide.
-    static func gained(_ chapters: [Chapter], since known: [Chapter]?, lastCount: Int) -> Int {
-        guard lastCount > 0 else { return 0 }
+    static func gained(_ chapters: [Chapter], since known: [Chapter]?, lastCount: Int) -> [Chapter] {
+        guard lastCount > 0 else { return [] }
         let old = Set((known ?? []).map(\.id))
-        let new = chapters.filter { !old.contains($0.id) }.count
-        return new < chapters.count ? new : max(0, chapters.count - lastCount)
+        let new = chapters.filter { !old.contains($0.id) }
+        // The list is newest first.
+        return new.count < chapters.count ? new : Array(chapters.prefix(max(0, chapters.count - lastCount)))
     }
 
     /// The ids of the chapters read, for the given titles (or all of them).
@@ -53,12 +54,18 @@ enum LibraryUpdater {
             summary.failed += 1
             return
         }
-        let gained = Self.gained(chapters, since: known, lastCount: entry.lastChapterCount)
+        // Groups that are hidden for this title count neither as new nor as unread.
+        let settings = TitleSettings.find(entry.key, in: context)
+        let hidden = settings?.hiddenGroups ?? []
+        let new = Self.gained(chapters, since: known, lastCount: entry.lastChapterCount).without(groups: hidden)
         // A notification must not name a title that is hidden right now.
-        if gained > 0, ContentAccess.shared.allows(entry) { summary.updated.append((entry.displayTitle, gained)) }
+        if !new.isEmpty, ContentAccess.shared.allows(entry) { summary.updated.append((entry.displayTitle, new.count)) }
+        if !new.isEmpty, settings?.autoDownload ?? DownloadManager.autoDownloads {
+            DownloadManager.shared.download(new.reversed(), of: entry.manga, automatic: true)
+        }
         if entry.lastChapterCount != chapters.count { entry.lastChapterCount = chapters.count }
         // Read now, not at the start: chapters may have been read during the refresh.
-        let count = unread(chapters, read: readIds(context, mangaKey: entry.key)[entry.key] ?? [])
+        let count = unread(chapters.without(groups: hidden), read: readIds(context, mangaKey: entry.key)[entry.key] ?? [])
         if entry.unreadCount != count { entry.unreadCount = count }
         entry.lastCheckedAt = .now
     }
@@ -112,7 +119,8 @@ enum LibraryUpdater {
         let read = readIds(context, mangaKey: entries.count == 1 ? entries[0].key : nil)
         for entry in entries {
             if let chapters = ChapterCache.load(for: entry.key)?.uniqued() {
-                let count = unread(chapters, read: read[entry.key] ?? [])
+                let hidden = TitleSettings.find(entry.key, in: context)?.hiddenGroups ?? []
+                let count = unread(chapters.without(groups: hidden), read: read[entry.key] ?? [])
                 if entry.unreadCount != count { entry.unreadCount = count }
             }
         }
@@ -139,7 +147,8 @@ enum LibraryUpdater {
             record.completed = read
             if !read { record.page = 0 }
         }
-        entry.unreadCount = read ? 0 : chapters.count
+        let hidden = TitleSettings.find(mangaKey, in: context)?.hiddenGroups ?? []
+        entry.unreadCount = read ? 0 : chapters.without(groups: hidden).count
         return true
     }
 
@@ -257,6 +266,20 @@ struct Backup: Codable {
         var coverData: Data?
     }
 
+    struct Title: Codable {
+        var key: String, sourceId: String
+        var mangaData: Data?
+        var readingMode: String?, language: String?
+        var unreadOnly: Bool, downloadedOnly: Bool, oldestFirst: Bool
+        var hiddenGroups: [String]
+        var autoDownload: Bool?
+    }
+
+    struct Day: Codable {
+        var day: String
+        var pages: Int, chapters: Int, seconds: Int
+    }
+
     struct Repository: Codable {
         var url: String
     }
@@ -274,6 +297,10 @@ struct Backup: Codable {
     var progress: [Progress] = []
     /// Nil in files made before 0.9.0, which must still open.
     var favorites: [Favorite]?
+    /// These three are nil in files made before 0.12.0. The settings are only in files saved by hand.
+    var titles: [Title]?
+    var days: [Day]?
+    var settings: [String: AppSettings.Value]?
     var repositories: [Repository] = []
     var extensions: [Extension] = []
 
@@ -333,12 +360,21 @@ enum BackupManager {
                   mangaData: $0.mangaData, chapterData: $0.chapterData, categoryIds: $0.categoryIds, addedAt: $0.addedAt,
                   coverData: $0.coverData)
         }
+        backup.titles = ((try? context.fetch(FetchDescriptor<TitleSettings>())) ?? []).map {
+            .init(key: $0.key, sourceId: $0.sourceId, mangaData: $0.mangaData, readingMode: $0.readingMode, language: $0.language,
+                  unreadOnly: $0.unreadOnly, downloadedOnly: $0.downloadedOnly, oldestFirst: $0.oldestFirst,
+                  hiddenGroups: $0.hiddenGroups, autoDownload: $0.autoDownload)
+        }
+        backup.days = ((try? context.fetch(FetchDescriptor<ReadingDay>())) ?? []).map {
+            .init(day: $0.day, pages: $0.pages, chapters: $0.chapters, seconds: $0.seconds)
+        }
         return backup
     }
 
     /// Makes a backup file. With a password the file is encrypted; without one it is plain JSON.
     static func make(context: ModelContext, manager: SourceManager, password: String = "") throws -> Data {
         var backup = libraryBackup(context)
+        backup.settings = AppSettings.snapshot()
         backup.repositories = manager.repositories.map { .init(url: $0.url.absoluteString) }
         backup.extensions = manager.installed.map { .init(kind: $0.info.kind.rawValue, sourceId: $0.info.id, repository: $0.repository?.absoluteString ?? "") }
         let encoder = JSONEncoder.iso
@@ -352,6 +388,7 @@ enum BackupManager {
         var categories = 0
         var progress = 0
         var favorites = 0
+        var settings = 0
         var repositories = 0
         var extensions = 0
         var failures: [String] = []
@@ -409,6 +446,22 @@ enum BackupManager {
             context.insert(FavoriteChapter(record: item))
             result.favorites += 1
         }
+
+        let existingTitles = Set(((try? context.fetch(FetchDescriptor<TitleSettings>())) ?? []).map(\.key))
+        for item in backup.titles ?? [] where !existingTitles.contains(item.key) { context.insert(TitleSettings(record: item)) }
+
+        let existingDays = Dictionary(((try? context.fetch(FetchDescriptor<ReadingDay>())) ?? []).map { ($0.day, $0) },
+                                      uniquingKeysWith: { a, _ in a })
+        for item in backup.days ?? [] {
+            guard let day = existingDays[item.day] else {
+                context.insert(ReadingDay(record: item))
+                continue
+            }
+            // The larger count, not the sum: a backup restored on the same phone holds the same reading.
+            day.pages = max(day.pages, item.pages)
+            day.chapters = max(day.chapters, item.chapters)
+            day.seconds = max(day.seconds, item.seconds)
+        }
         try? context.save()
         return result
     }
@@ -427,6 +480,10 @@ enum BackupManager {
         var result = merge(backup.usingTags(tags), into: context)
         // Titles that were here already may have chapters marked as read now.
         LibraryUpdater.recount(context: context)
+        if let settings = backup.settings {
+            result.settings = AppSettings.apply(settings)
+            CoverSettings.shared.reload()
+        }
 
         // Repositories and extensions need the network, so they come last and failures are only reported.
         for repository in backup.repositories where !manager.repositories.contains(where: { $0.url.absoluteString == repository.url }) {

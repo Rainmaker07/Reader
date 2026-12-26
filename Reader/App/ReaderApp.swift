@@ -17,6 +17,8 @@ struct ReaderApp: App {
                 .environment(SourceManager.shared)
                 .id(host.generation)
                 .modelContainer(host.container)
+                // Downloads that were still waiting when the app was closed go on.
+                .task { _ = DownloadManager.shared }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { BackgroundRefresh.schedule() }

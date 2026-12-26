@@ -11,10 +11,10 @@ enum ChapterPages {
         return (pages, await source.imageHeaders(for: url))
     }
 
-    /// The title's saved chapter list around a chapter, so the reader can go on from it. Just the chapter if there is none.
-    static func place(_ chapter: Chapter, mangaKey: String) async -> (chapters: [Chapter], chapter: Chapter) {
+    /// The title's saved chapter list (without the hidden groups) around a chapter, so the reader can go on from it. Just the chapter if there is none.
+    static func place(_ chapter: Chapter, mangaKey: String, hidden: [String] = []) async -> (chapters: [Chapter], chapter: Chapter) {
         let list = await Task.detached(priority: .userInitiated) { ChapterCache.load(for: mangaKey) }.value ?? []
         guard let current = list.first(where: { $0.id == chapter.id }) else { return ([chapter], chapter) }
-        return (list, current)
+        return (hidden.isEmpty ? list : list.filter { $0.id == chapter.id || !hidden.contains($0.group) }, current)
     }
 }

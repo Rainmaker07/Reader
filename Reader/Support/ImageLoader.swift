@@ -46,8 +46,23 @@ actor ImageLoader {
     private static func imageKey(_ page: Page, _ maxDimension: CGFloat) -> String { "\(Int(maxDimension))|\(cacheKey(page))" }
 
     /// A decoded page that is already in memory, if any.
-    nonisolated func cachedImage(for page: Page) -> UIImage? {
-        cache.object(forKey: Self.imageKey(page, Self.pageDimension) as NSString)
+    nonisolated func cachedImage(for page: Page, cropped: Bool = false) -> UIImage? {
+        cache.object(forKey: (cropped ? Self.croppedKey(page) : Self.imageKey(page, Self.pageDimension)) as NSString)
+    }
+
+    private static func croppedKey(_ page: Page) -> String { "crop|\(cacheKey(page))" }
+
+    /// A page without its empty margin.
+    func croppedImage(for page: Page, headers: [String: String] = [:]) async throws -> UIImage {
+        let key = Self.croppedKey(page) as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        let whole = try await image(for: page, headers: headers)
+        if let cached = cache.object(forKey: key) { return cached }
+        let image = await Task.detached(priority: .userInitiated) { BorderCrop.cropped(whole) }.value
+        cache.setObject(image, forKey: key, cost: Int(whole.size.width * whole.size.height * whole.scale * whole.scale * 4))
+        // Both share their pixels, which would otherwise be counted twice.
+        cache.removeObject(forKey: Self.imageKey(page, Self.pageDimension) as NSString)
+        return image
     }
 
     private static func isRemote(_ page: Page) -> Bool {
@@ -59,7 +74,7 @@ actor ImageLoader {
 
     /// Warms the pages after the one being read: the first few are decoded, the rest are only downloaded.
     /// A few requests run at a time at low priority so reading stays smooth, and a newer call replaces an older one.
-    func prefetch(_ pages: [Page], headers: [String: String], decodeAhead: Int = 3) {
+    func prefetch(_ pages: [Page], headers: [String: String], cropped: Bool = false, decodeAhead: Int = 3) {
         prefetchTask?.cancel()
         let low = ProcessInfo.processInfo.isLowPowerModeEnabled
         let list = pages.prefix(low ? 4 : 10)
@@ -74,7 +89,8 @@ actor ImageLoader {
                     if Task.isCancelled { break }
                     if running >= concurrency { await group.next(); running -= 1 }
                     group.addTask {
-                        if index < decode { _ = try? await self.image(for: page, headers: headers) }
+                        if index < decode, cropped { _ = try? await self.croppedImage(for: page, headers: headers) }
+                        else if index < decode { _ = try? await self.image(for: page, headers: headers) }
                         else { _ = try? await self.fetchData(page, headers: headers) }
                     }
                     running += 1

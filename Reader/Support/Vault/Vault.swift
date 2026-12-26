@@ -114,6 +114,12 @@ final class Vault {
                 sfwFavorites.append(favorite)
             }
         }
+        let titles = full.titles ?? []
+        func isAdultTitle(_ title: Backup.Title) -> Bool { sticky.contains(title.key) || isAdult(title.sourceId, manga(title.mangaData)) }
+        adult.titles = titles.filter(isAdultTitle)
+        sfw.titles = titles.filter { !isAdultTitle($0) }
+        // Days name no titles.
+        sfw.days = full.days
         adult.favorites = adultFavorites
         sfw.favorites = sfwFavorites
         let usedByAdult = Set(adult.entries.flatMap(\.categoryIds) + adultFavorites.flatMap(\.categoryIds))
@@ -476,7 +482,9 @@ final class Vault {
             guard sfwBack.entries.count == parts.sfw.entries.count, adultBack.entries.count == parts.adult.entries.count,
                   sfwBack.progress.count == parts.sfw.progress.count, adultBack.progress.count == parts.adult.progress.count,
                   sfwBack.favorites?.count == parts.sfw.favorites?.count,
-                  adultBack.favorites?.count == parts.adult.favorites?.count else {
+                  adultBack.favorites?.count == parts.adult.favorites?.count,
+                  sfwBack.titles?.count == parts.sfw.titles?.count, adultBack.titles?.count == parts.adult.titles?.count,
+                  sfwBack.days?.count == parts.sfw.days?.count else {
                 throw VaultError.corrupt("verification")
             }
             let container = try ContainerHost.make(inMemory: true)
@@ -532,7 +540,8 @@ final class Vault {
             try context.save()
             let check = BackupManager.libraryBackup(ModelContext(disk))
             guard check.entries.count >= full.entries.count, check.progress.count >= full.progress.count,
-                  (check.favorites ?? []).count >= (full.favorites ?? []).count else {
+                  (check.favorites ?? []).count >= (full.favorites ?? []).count,
+                  (check.titles ?? []).count >= (full.titles ?? []).count, (check.days ?? []).count >= (full.days ?? []).count else {
                 throw VaultError.corrupt("verification")
             }
         } catch {
@@ -567,7 +576,9 @@ final class Vault {
     func sealing(for manga: Manga) throws -> FileVault.Sealing? {
         guard enabled else { return nil }
         let adult = ContentAccess.shared.isAdult(sourceId: manga.sourceId, manga: manga)
-        guard let key = VaultKeys.shared.key(adult: adult) else {
+        // Everyday titles can also be fetched in the background while the app is locked, like the refresh does.
+        let key = VaultKeys.shared.key(adult: adult) ?? (adult ? nil : VaultKeychain.load(.main).map { SymmetricKey(data: $0) })
+        guard let key else {
             throw SourceError(adult
                 ? "Open Hardback with your main passcode to download this title."
                 : "Unlock Hardback to download this title.")
@@ -597,6 +608,7 @@ extension Backup {
     /// The keys of every title it says something about.
     var titleKeys: Set<String> {
         Set(entries.map(\.key)).union(progress.map(\.mangaKey)).union((favorites ?? []).map(\.mangaKey))
+            .union((titles ?? []).map(\.key))
     }
 }
 

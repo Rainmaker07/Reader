@@ -9,16 +9,23 @@ A native iOS manga reader in SwiftUI. Its layout follows Paperback (Library, Bro
 - **Your own files:** CBZ, ZIP, PDF and image folders, imported or dropped into *Files › On My iPhone › Hardback*.
 - **Paperback extensions** (JavaScriptCore): 0.6 `paperback-extensions-common`, 0.8 `@paperback/types` and 1.0 `Application.*`, with their settings.
 - **Aidoku extensions** (WebAssembly via WasmKit): the original API and the 2025 `aidoku-rs` API, with home pages, filters and settings.
-- **Reader:** right-to-left, left-to-right, vertical and webtoon modes, zoom, tap zones, and one chapter flowing into the next.
-- **Translation** from Korean to English on the page, done on the device with Apple's text recognition and translation.
-- **Library:** tags, renaming, covers kept on the device, refresh with notifications, history and reading progress.
+- **Reader:** right-to-left, left-to-right, vertical and webtoon modes, zoom, tap zones, brightness, border cropping, auto-scroll, a chapter list, and a private mode that records nothing.
+- **Translation** from Korean, Japanese or Chinese to English on the page, done on the device with Apple's text recognition and translation.
+- **Library:** tags, renaming, grid or list, Continue Reading, selecting several titles, moving a title to another source, refresh with notifications, history, reading progress and statistics.
 - **Favorite chapters** with tags, grouped by manga or by tag. Pick a part of a page as the cover, and read them one after the other.
 - **Cover quality** setting, and covers on the whole screen.
 - **Scroll on to the next chapter** by pulling past the end, or use a Next button instead.
-- **Downloads** for offline reading, and backups that can be protected with a password.
+- **Downloads** for offline reading, also of new chapters by themselves, and backups that can be protected with a password.
 - **App lock** with passcode and Face ID, and an encrypted library.
 - **Cloudflare:** challenges are solved in a web view and requests retry by themselves.
 - **Privacy:** sources that contact known tracking services are marked. A request log shows what was sent.
+
+## Roadmap
+
+- AniList and MyAnimeList progress sync.
+- iCloud sync.
+- An iPad layout.
+- Two pages side by side on iPad.
 
 ## Install on your iPhone (Xcode)
 

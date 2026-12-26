@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.12.0]
+
+### Added
+- The reading mode you pick is remembered for each title.
+- Continue Reading row at the top of the Library.
+- Webtoons can be pinched to zoom (double tap in the middle too), and tapped at the top or bottom to scroll.
+- Tap the title in the reader for the chapter list.
+- Select several titles to tag, mark, download or remove them, or several chapters to mark and download them.
+- Library layout: large covers, small covers or a list.
+- Chapter filters on a title's page: unread only, downloaded only and translation groups.
+- New chapters can be downloaded by themselves, for all titles or single ones, only on Wi-Fi if wanted. The download queue survives closing the app.
+- Move a title to another source and keep your progress, tags, name and favorite chapters.
+- Backups include your settings, reading statistics and each title's choices.
+- Reader brightness, cropping of empty page borders, and auto-scroll with adjustable speed.
+- Private Reading: nothing is added to history, progress or statistics while it is on.
+- Reading statistics with a chart of the last 30 days, totals and streaks.
+- Translation from Japanese and Chinese as well as Korean.
+
+### Changed
+- Settings are split into pages.
+- The title page's main button says which chapter it opens.
+- Removing a title from the library asks first.
+- Double tap zooms only in the middle of a page, so the sides only turn pages.
+
 ## [0.11.4]
 
 ### Changed

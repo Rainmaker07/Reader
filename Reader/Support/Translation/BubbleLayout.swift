@@ -97,8 +97,20 @@ enum BubbleLayout {
         return rows.flatMap { $0.sorted { $0.box.minX < $1.box.minX } }
     }
 
-    static func hasKorean(_ text: String) -> Bool {
-        text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+    /// Text written in columns, which are read from right to left: each column becomes a line by turning the page.
+    static func isColumn(_ line: TextLine) -> Bool { line.text.count > 1 && line.box.height > line.box.width * 1.5 }
+
+    /// `groups` for a page that may have both lines and columns.
+    static func groupsWithColumns(_ lines: [TextLine]) -> [[TextLine]] {
+        let columns = lines.filter(isColumn).map { line in
+            TextLine(text: line.text, box: CGRect(x: line.box.minY, y: -line.box.maxX, width: line.box.height, height: line.box.width))
+        }
+        let upright = groups(columns).map { group in
+            group.map { line in
+                TextLine(text: line.text, box: CGRect(x: -line.box.maxY, y: line.box.minX, width: line.box.height, height: line.box.width))
+            }
+        }
+        return groups(lines.filter { !isColumn($0) }) + upright
     }
 
     /// The area to cover: the text and a little of the bubble around it, inside the page.
@@ -111,7 +123,7 @@ enum BubbleLayout {
     }
 
     static func lineHeight(_ lines: [TextLine]) -> CGFloat {
-        lines.map(\.box.height).reduce(0, +) / CGFloat(max(lines.count, 1))
+        lines.map { isColumn($0) ? $0.box.width : $0.box.height }.reduce(0, +) / CGFloat(max(lines.count, 1))
     }
 
     private static func area(_ rect: CGRect) -> CGFloat { rect.isNull ? 0 : rect.width * rect.height }

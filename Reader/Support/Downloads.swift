@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import Network
 import Observation
 import UIKit
 
@@ -38,11 +39,22 @@ final class DownloadManager {
         var isQueued: Bool { total == 0 }
     }
 
-    private struct Job {
+    struct Job: Codable, Sendable {
         let manga: Manga
         let chapter: Chapter
+        /// Asked for by the app itself because the chapter is new.
+        var automatic = false
+        /// Its place in the queue.
+        var order = 0.0
+        /// Why the last try failed. Such a chapter waits until it is tried again by hand.
+        var error: String?
         var id: String { DownloadManager.id(manga: manga, chapter: chapter) }
     }
+
+    static let autoKey = "downloads.auto"
+    static let wifiKey = "downloads.autoWifiOnly"
+    static var autoDownloads: Bool { UserDefaults.standard.bool(forKey: autoKey) }
+    private static var autoNeedsWifi: Bool { UserDefaults.standard.object(forKey: wifiKey) as? Bool ?? true }
 
     /// Finished downloads by id (`mangaKey|chapterId`).
     private(set) var records: [String: Record] = [:]
@@ -57,17 +69,35 @@ final class DownloadManager {
     /// Chapters that failed, so they can be tried again.
     private var failed: [String: Job] = [:]
     private var worker: Task<Void, Never>?
-    private var currentId: String?
+    private var current: Job?
+    private var currentId: String? { current?.id }
     private var cancelled: Set<String> = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     private let root: URL
+    /// The queue is on disk too, one file per chapter, so it goes on after the app was closed.
+    private let queueRoot = URL.applicationSupportDirectory.appending(path: "DownloadQueue", directoryHint: .isDirectory)
+    private let monitor = NWPathMonitor()
+    /// Mobile data, a personal hotspot, or Low Data Mode.
+    private var onCostlyNetwork = false
 
     private init() {
         let base = URL.applicationSupportDirectory.appending(path: "Downloads", directoryHint: .isDirectory)
         root = base
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: queueRoot, withIntermediateDirectories: true)
         loadRecords(cleanPartials: true)
+        loadQueue()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let costly = path.isExpensive || path.isConstrained
+            Task { @MainActor in self?.networkChanged(costly: costly) }
+        }
+        monitor.start(queue: .global(qos: .utility))
+    }
+
+    private func networkChanged(costly: Bool) {
+        if onCostlyNetwork != costly { onCostlyNetwork = costly }
+        startWorker()
     }
 
     nonisolated static func id(manga: Manga, chapter: Chapter) -> String { "\(manga.key)|\(chapter.id)" }
@@ -105,7 +135,63 @@ final class DownloadManager {
     }
 
     /// Re-reads the downloads, for when library encryption unlocks or locks.
-    func reload() { loadRecords(cleanPartials: false) }
+    func reload() {
+        loadRecords(cleanPartials: false)
+        if Vault.isEnabled {
+            // Locked away again: they stay on disk until the library is next opened with its key.
+            let hidden = queue.filter { VaultKeys.shared.key(adult: isAdult($0)) == nil }.map(\.id)
+                + failed.values.filter { VaultKeys.shared.key(adult: isAdult($0)) == nil }.map(\.id)
+            queue.removeAll { hidden.contains($0.id) }
+            for id in hidden {
+                progress[id] = nil
+                errors[id] = nil
+                failed[id] = nil
+                titles[id] = nil
+            }
+        }
+        loadQueue()
+    }
+
+    private func isAdult(_ job: Job) -> Bool { ContentAccess.shared.isAdult(sourceId: job.manga.sourceId, manga: job.manga) }
+
+    // MARK: Queue on disk
+
+    private func queueFile(_ id: String) -> URL { queueRoot.appending(path: "\(Self.folderName(id)).json") }
+
+    private func store(_ job: Job) {
+        // Throws while the key for it isn't loaded: then nothing is written, rather than its name in the clear.
+        do { write(job, sealing: try Vault.shared.sealing(for: job.manga)) } catch {}
+    }
+
+    private func write(_ job: Job, sealing: FileVault.Sealing?) {
+        guard let data = try? JSONEncoder().encode(job) else { return }
+        try? FileVault.write(data, to: queueFile(job.id), sealing: sealing)
+    }
+
+    /// Adds what was still waiting when the app was closed or locked.
+    private func loadQueue() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: queueRoot, includingPropertiesForKeys: nil)) ?? []
+        let saved = files.compactMap { file in
+            (try? FileVault.read(file)).flatMap { try? JSONDecoder().decode(Job.self, from: $0) }
+        }.sorted { $0.order < $1.order }
+        for job in saved {
+            let id = job.id
+            if records[id] != nil {
+                try? FileManager.default.removeItem(at: queueFile(id))
+                continue
+            }
+            guard progress[id] == nil, errors[id] == nil else { continue }
+            titles[id] = "\(job.manga.title) · \(job.chapter.displayTitle)"
+            if let error = job.error {
+                errors[id] = error
+                failed[id] = job
+            } else {
+                progress[id] = Progress()
+                queue.append(job)
+            }
+        }
+        startWorker()
+    }
 
     /// Encrypts (or decrypts) every finished download in place.
     func reseal(encrypt: Bool) async {
@@ -126,6 +212,7 @@ final class DownloadManager {
         await Task.detached(priority: .utility) {
             for (folder, sealing) in work { Self.reseal(folder: folder, to: sealing) }
         }.value
+        for job in queue + failed.values { if encrypt { store(job) } else { write(job, sealing: nil) } }
         reload()
     }
 
@@ -145,8 +232,19 @@ final class DownloadManager {
 
     // MARK: Queries
 
+    /// Whether the title of a chapter that is waiting, downloading or failed may be shown.
+    func isVisible(_ id: String) -> Bool {
+        guard let job = failed[id] ?? queue.first(where: { $0.id == id }) ?? current else { return false }
+        return ContentAccess.shared.allows(job.manga)
+    }
+
+    /// Waiting for Wi-Fi, by the setting for automatic downloads.
+    func waitsForWifi(_ id: String) -> Bool { queue.first { $0.id == id }.map(isHeld) ?? false }
+
+    private func isHeld(_ job: Job) -> Bool { job.automatic && onCostlyNetwork && Self.autoNeedsWifi }
+
     /// Chapters waiting or downloading, in the order they are fetched.
-    var activeIds: [String] { (currentId.map { [$0] } ?? []) + queue.map(\.id) }
+    var activeIds: [String] { (current.map(\.id).map { [$0] } ?? []) + queue.map(\.id) }
 
     func isDownloaded(_ manga: Manga, _ chapter: Chapter) -> Bool { records[Self.id(manga: manga, chapter: chapter)] != nil }
 
@@ -177,22 +275,25 @@ final class DownloadManager {
 
     // MARK: Queue
 
-    func download(_ chapters: [Chapter], of manga: Manga) {
+    func download(_ chapters: [Chapter], of manga: Manga, automatic: Bool = false) {
         guard manga.sourceId != LocalSource.sourceId else { return }
-        for chapter in chapters {
+        let now = Date.now.timeIntervalSinceReferenceDate
+        for (index, chapter) in chapters.enumerated() {
             let id = Self.id(manga: manga, chapter: chapter)
             guard records[id] == nil, progress[id] == nil else { continue }
             clearError(id)
             titles[id] = "\(manga.title) · \(chapter.displayTitle)"
             progress[id] = Progress()
-            queue.append(Job(manga: manga, chapter: chapter))
+            let job = Job(manga: manga, chapter: chapter, automatic: automatic, order: now + Double(index) / 10_000)
+            queue.append(job)
+            store(job)
         }
         startWorker()
     }
 
     func clearError(_ id: String) {
         errors[id] = nil
-        failed[id] = nil
+        if failed.removeValue(forKey: id) != nil { try? FileManager.default.removeItem(at: queueFile(id)) }
     }
 
     func retry(_ id: String) {
@@ -202,13 +303,12 @@ final class DownloadManager {
 
     func cancel(_ id: String) {
         queue.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: queueFile(id))
         if currentId == id { cancelled.insert(id) } else { progress[id] = nil }
     }
 
     func cancelAll() {
-        for job in queue { progress[job.id] = nil }
-        queue.removeAll()
-        if let currentId { cancelled.insert(currentId) }
+        for id in activeIds { cancel(id) }
     }
 
     func delete(_ id: String) {
@@ -226,16 +326,16 @@ final class DownloadManager {
     }
 
     private func startWorker() {
-        guard worker == nil else { return }
+        guard worker == nil, queue.contains(where: { !isHeld($0) }) else { return }
         worker = Task { [weak self] in
-            while let self, let job = self.queue.first {
-                self.queue.removeFirst()
+            while let self, let place = self.queue.firstIndex(where: { !self.isHeld($0) }) {
+                let job = self.queue.remove(at: place)
+                self.current = job
                 self.beginBackgroundTime()
                 await self.process(job)
             }
             guard let self else { return }
             self.worker = nil
-            self.currentId = nil
             self.endBackgroundTime()
         }
     }
@@ -258,9 +358,8 @@ final class DownloadManager {
 
     private func process(_ job: Job) async {
         let id = job.id
-        currentId = id
         defer {
-            currentId = nil
+            current = nil
             cancelled.remove(id)
             progress[id] = nil
         }
@@ -317,12 +416,16 @@ final class DownloadManager {
             try? fm.removeItem(at: finalFolder)
             try fm.moveItem(at: partial, to: finalFolder)
             records[id] = record
+            try? fm.removeItem(at: queueFile(id))
         } catch is CancellationError {
             try? fm.removeItem(at: partial)
         } catch {
             try? fm.removeItem(at: partial)
             errors[id] = error.localizedDescription
+            var job = job
+            job.error = error.localizedDescription
             failed[id] = job
+            store(job)
         }
     }
 

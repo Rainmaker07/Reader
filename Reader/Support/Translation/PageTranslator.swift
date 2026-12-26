@@ -1,7 +1,7 @@
 import SwiftUI
 import Translation
 
-/// Translates the Korean on reader pages into English with Apple's on-device translation.
+/// Translates the text on reader pages into English with Apple's on-device translation.
 ///
 /// Apple hands out a translation session only while a view is on screen, so the reader lends its session to `serve`,
 /// and pages queue their text for it.
@@ -16,7 +16,9 @@ final class PageTranslator {
     private(set) var working = 0
 
     /// Titles translation was turned on for since the app started. Not saved: it would name titles outside the encrypted library.
-    @ObservationIgnored var titles: Set<String> = []
+    @ObservationIgnored var titles: [String: PageLanguage] = [:]
+    /// What the open session translates from.
+    private(set) var language = PageLanguage.korean
 
     private struct Job {
         var texts: [String]
@@ -31,13 +33,18 @@ final class PageTranslator {
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var inFlight: [String: Task<[TranslatedBubble], Error>] = [:]
 
-    static var configuration: TranslationSession.Configuration {
-        .init(source: Locale.Language(identifier: "ko"), target: Locale.Language(identifier: "en"))
+    static func configuration(_ language: PageLanguage) -> TranslationSession.Configuration {
+        .init(source: Locale.Language(identifier: language.rawValue), target: Locale.Language(identifier: "en"))
     }
 
-    /// The translated bubbles of a page. Empty when it has no Korean on it.
-    func bubbles(for page: Page, image: UIImage, manga: Manga) async throws -> [TranslatedBubble] {
-        let key = ImageLoader.cacheKey(page)
+    /// Where a page's translation is kept. The bubbles' places only fit the picture they were found on.
+    static func key(_ page: Page, language: PageLanguage, cropped: Bool) -> String {
+        ImageLoader.cacheKey(page) + (language == .korean ? "" : "|\(language.rawValue)") + (cropped ? "|crop" : "")
+    }
+
+    /// The translated bubbles of a page. Empty when nothing on it is in that language.
+    func bubbles(for page: Page, image: UIImage, manga: Manga, language: PageLanguage, cropped: Bool = false) async throws -> [TranslatedBubble] {
+        let key = Self.key(page, language: language, cropped: cropped)
         if let known = TranslationStore.peek(key) { return known }
         if let running = inFlight[key] { return try await running.value }
         let task = Task<[TranslatedBubble], Error> {
@@ -47,14 +54,15 @@ final class PageTranslator {
                 inFlight[key] = nil
             }
             if let saved = await TranslationStore.load(key) { return saved }
-            let found = try await PageTextReader.bubbles(in: image)
-            let texts = found.isEmpty ? [] : try await translate(found.map(\.text))
+            let found = try await PageTextReader.bubbles(in: image, language: language)
+            let texts = found.isEmpty ? [] : try await translate(found.map(\.text), from: language)
             let result = zip(found, texts).map { bubble, text in
                 TranslatedBubble(box: bubble.box, original: bubble.text, text: text,
                                  lineHeight: bubble.lineHeight, background: bubble.background)
             }
-            // Throws when the key for this title isn't loaded: then it is only kept in memory.
+            // Throws when the key for this title isn't loaded: then it is only kept in memory. So it is when reading in private.
             do {
+                if PrivateReading.isOn { throw CancellationError() }
                 TranslationStore.save(result, for: key, sealing: try Vault.shared.sealing(for: manga))
             } catch {
                 TranslationStore.keep(result, for: key)
@@ -66,20 +74,23 @@ final class PageTranslator {
     }
 
     /// Prepares pages that are about to be read, one after the other.
-    func translateAhead(_ pages: [Page], headers: [String: String], manga: Manga) async {
+    func translateAhead(_ pages: [Page], headers: [String: String], manga: Manga, language: PageLanguage, cropped: Bool) async {
         for page in pages {
             if Task.isCancelled { return }
-            guard TranslationStore.peek(ImageLoader.cacheKey(page)) == nil,
-                  let image = try? await ImageLoader.shared.image(for: page, headers: headers), !Task.isCancelled else { continue }
-            _ = try? await bubbles(for: page, image: image, manga: manga)
+            guard TranslationStore.peek(Self.key(page, language: language, cropped: cropped)) == nil else { continue }
+            let image = cropped ? try? await ImageLoader.shared.croppedImage(for: page, headers: headers)
+                : try? await ImageLoader.shared.image(for: page, headers: headers)
+            guard let image, !Task.isCancelled else { continue }
+            _ = try? await bubbles(for: page, image: image, manga: manga, language: language, cropped: cropped)
         }
     }
 
     // MARK: Session
 
     /// Called when translation is turned on. The session itself arrives a moment later.
-    func start() {
+    func start(_ language: PageLanguage) {
         problem = nil
+        self.language = language
         accepting = true
     }
 
@@ -98,7 +109,7 @@ final class PageTranslator {
             guard mine == turn else { return }
             stop()
             if !Task.isCancelled {
-                problem = "Apple's Korean and English languages are needed for this. You can download them here or in Settings › Apps › Translate."
+                problem = "Apple's \(language.label) and English languages are needed for this. You can download them here or in Settings › Apps › Translate."
             }
             return
         }
@@ -138,8 +149,9 @@ final class PageTranslator {
         for job in left { job.continuation.resume(throwing: CancellationError()) }
     }
 
-    private func translate(_ texts: [String]) async throws -> [String] {
-        guard accepting else { throw CancellationError() }
+    private func translate(_ texts: [String], from language: PageLanguage) async throws -> [String] {
+        // Asked for before the language was changed: that session is gone.
+        guard accepting, language == self.language else { throw CancellationError() }
         return try await withCheckedThrowingContinuation { continuation in
             jobs.append(Job(texts: texts, continuation: continuation))
             wake?.yield()

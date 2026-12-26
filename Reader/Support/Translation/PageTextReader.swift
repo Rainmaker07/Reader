@@ -1,7 +1,7 @@
 import UIKit
 import Vision
 
-/// Finds Korean text on a page with Apple's on-device text recognition.
+/// Finds foreign text on a page with Apple's on-device text recognition.
 enum PageTextReader {
     struct Bubble: Sendable {
         var box: CGRect
@@ -13,27 +13,30 @@ enum PageTextReader {
     /// Recognition is heavy, so pages take turns.
     private static let queue = DispatchQueue(label: "reader.text-recognition", qos: .userInitiated)
 
-    static func bubbles(in image: UIImage) async throws -> [Bubble] {
+    static func bubbles(in image: UIImage, language: PageLanguage = .korean) async throws -> [Bubble] {
         guard let picture = image.cgImage else { return [] }
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                continuation.resume(with: Result { try autoreleasepool { try read(picture) } })
+                continuation.resume(with: Result { try autoreleasepool { try read(picture, language) } })
             }
         }
     }
 
-    private static func read(_ picture: CGImage) throws -> [Bubble] {
+    private static func read(_ picture: CGImage, _ language: PageLanguage) throws -> [Bubble] {
         let page = CGSize(width: picture.width, height: picture.height)
         var lines: [TextLine] = []
         for tile in BubbleLayout.tiles(width: page.width, height: page.height) {
             guard let piece = picture.cropping(to: tile) else { continue }
-            lines += try autoreleasepool { try recognize(piece) }
+            lines += try autoreleasepool { try recognize(piece, language) }
                 .map { TextLine(text: $0.text, box: $0.box.offsetBy(dx: tile.minX, dy: tile.minY)) }
                 .filter { !BubbleLayout.isCut($0.box, by: tile, pageHeight: page.height) }
         }
-        return BubbleLayout.groups(BubbleLayout.unique(lines)).compactMap { group in
-            let text = group.map(\.text).joined(separator: " ")
-            guard BubbleLayout.hasKorean(text) else { return nil }
+        let found = BubbleLayout.unique(lines)
+        // Korean is only written in lines, so a tall box there is a single letter or a sound effect.
+        let groups = language == .korean ? BubbleLayout.groups(found) : BubbleLayout.groupsWithColumns(found)
+        return groups.compactMap { group in
+            let text = group.map(\.text).joined(separator: language.separator)
+            guard language.isWritten(in: text) else { return nil }
             let cover = BubbleLayout.cover(group, page: page)
             guard cover.width > 0, cover.height > 0 else { return nil }
             return Bubble(
@@ -45,10 +48,10 @@ enum PageTextReader {
         }
     }
 
-    private static func recognize(_ piece: CGImage) throws -> [TextLine] {
+    private static func recognize(_ piece: CGImage, _ language: PageLanguage) throws -> [TextLine] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["ko-KR", "en-US"]
+        request.recognitionLanguages = language.recognition
         request.usesLanguageCorrection = true
         request.minimumTextHeight = 0
         try VNImageRequestHandler(cgImage: piece, options: [:]).perform([request])

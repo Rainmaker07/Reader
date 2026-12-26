@@ -3,11 +3,13 @@ import SwiftUI
 
 struct MangaDetailView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
     @Environment(SourceManager.self) private var manager
     @Query private var libraryMatches: [LibraryEntry]
     @State private var taggingEntry: LibraryEntry?
     @Query private var progress: [ChapterProgress]
     @Query private var favorites: [FavoriteChapter]
+    @Query private var titleSettings: [TitleSettings]
     @State private var taggingFavorite: FavoriteChapter?
     @State private var choosingCover: FavoriteChapter?
     @State private var viewingCover = false
@@ -18,9 +20,12 @@ struct MangaDetailView: View {
     @State private var error: String?
     @State private var expanded = false
     @State private var session: ReaderSession?
-    @State private var ascending = false
     @State private var offline = false
     @State private var loaded = false
+    /// Chapter ids ticked while several are being picked; nil otherwise.
+    @State private var selection: Set<String>?
+    @State private var removing = false
+    @State private var moving = false
 
     init(manga: Manga) {
         _manga = State(initialValue: manga)
@@ -28,30 +33,37 @@ struct MangaDetailView: View {
         _libraryMatches = Query(filter: #Predicate<LibraryEntry> { $0.key == key })
         _progress = Query(filter: #Predicate<ChapterProgress> { $0.mangaKey == key })
         _favorites = Query(filter: #Predicate<FavoriteChapter> { $0.mangaKey == key })
+        _titleSettings = Query(filter: #Predicate<TitleSettings> { $0.key == key })
     }
 
     private var source: (any MangaSource)? { manager.source(id: manga.sourceId) }
     private var libraryEntry: LibraryEntry? { libraryMatches.first }
+    private var settings: TitleSettings? { titleSettings.first }
+    private var hiddenGroups: [String] { settings?.hiddenGroups ?? [] }
+    private var oldestFirst: Bool { settings?.oldestFirst ?? false }
+    private var isLocal: Bool { manga.sourceId == LocalSource.sourceId }
+
+    private func change(_ edit: (TitleSettings) -> Void) { TitleSettings.edit(manga, in: context, edit) }
+
     private var progressByChapter: [String: ChapterProgress] {
         Dictionary(progress.map { ($0.chapterId, $0) }, uniquingKeysWith: { a, b in a.updatedAt > b.updatedAt ? a : b })
     }
 
-    private var sortedChapters: [Chapter] { ascending ? chapters.reversed() : chapters }
+    /// The chapters without the hidden groups: what is read through and counted.
+    private var readable: [Chapter] { chapters.without(groups: hiddenGroups) }
 
-    /// Most recently read unfinished chapter, else the oldest unread one.
-    private var continueTarget: (chapter: Chapter, page: Int)? {
-        let map = progressByChapter
-        if let last = progress.max(by: { $0.updatedAt < $1.updatedAt }),
-           let chapter = chapters.first(where: { $0.id == last.chapterId }) {
-            if !last.completed { return (chapter, last.page) }
-            // Finished: on to the next one after it that isn't.
-            if let index = chapters.firstIndex(where: { $0.id == chapter.id }),
-               let next = chapters[..<index].last(where: { map[$0.id]?.completed != true }) {
-                return (next, map[next.id]?.page ?? 0)
-            }
-        }
-        if let firstUnread = chapters.last(where: { map[$0.id]?.completed != true }) { return (firstUnread, map[firstUnread.id]?.page ?? 0) }
-        return chapters.last.map { ($0, 0) }
+    private func shown(_ map: [String: ChapterProgress]) -> [Chapter] {
+        var list = readable
+        if settings?.unreadOnly == true { list = list.filter { map[$0.id]?.completed != true } }
+        if settings?.downloadedOnly == true { list = list.filter { DownloadManager.shared.isDownloaded(manga, $0) } }
+        return oldestFirst ? list.reversed() : list
+    }
+
+    private func open(_ chapter: Chapter, at page: Int) {
+        // A chapter of a hidden group can still be the one that was being read.
+        var list = readable
+        if !list.contains(where: { $0.id == chapter.id }) { list = chapters }
+        session = ReaderSession(manga: manga, chapters: list, chapter: chapter, startPage: page)
     }
 
     var body: some View {
@@ -71,23 +83,19 @@ struct MangaDetailView: View {
             .padding(.bottom, 40)
         }
         .background(alignment: .top) { backdrop }
+        .safeAreaInset(edge: .bottom) {
+            if let selection { selectionBar(selection) }
+        }
         .navigationTitle(manga.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if manga.sourceId != LocalSource.sourceId, !chapters.isEmpty {
+                if !isLocal, !chapters.isEmpty {
                     downloadMenu
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if let entry = libraryEntry {
-                    Button("Tags", systemImage: "tag") { taggingEntry = entry }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                if let url = manga.url {
-                    ShareLink(item: url)
-                }
+                if libraryEntry != nil || manga.url != nil { moreMenu }
             }
         }
         // In its own task: the pull gesture's task can be cancelled when the screen redraws.
@@ -103,8 +111,36 @@ struct MangaDetailView: View {
             EntryTagsSheet(entry: favorite)
         }
         .sheet(item: $choosingCover) { CoverPicker(favorite: $0) }
+        .sheet(isPresented: $moving) {
+            if let entry = libraryEntry {
+                // This page is about the old source, so it closes once the title has moved.
+                MoveSourceView(entry: entry, manga: manga) { dismiss() }
+            }
+        }
         .fullScreenCover(isPresented: $viewingCover) {
             if let url = manga.coverURL { CoverViewer(url: url, sourceId: manga.sourceId) }
+        }
+        .confirmationDialog("Remove from Library?", isPresented: $removing, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { removeFromLibrary() }
+        } message: {
+            Text("Its tags and the name you gave it are forgotten. Your reading progress stays.")
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu("More", systemImage: "ellipsis") {
+            if let entry = libraryEntry {
+                Button("Tags", systemImage: "tag") { taggingEntry = entry }
+                if !isLocal {
+                    Toggle("Download New Chapters", systemImage: "arrow.down.circle.dotted", isOn: Binding(
+                        get: { settings?.autoDownload ?? DownloadManager.autoDownloads },
+                        set: { on in change { $0.autoDownload = on } }))
+                    Button("Move to Another Source…", systemImage: "arrow.left.arrow.right") { moving = true }
+                }
+            }
+            if let url = manga.url {
+                ShareLink(item: url)
+            }
         }
     }
 
@@ -154,31 +190,40 @@ struct MangaDetailView: View {
         .padding(.top, 12)
     }
 
+    /// "Continue Ch. 42": which chapter the button opens.
+    private func continueLabel(_ chapter: Chapter?) -> String {
+        let verb = progress.isEmpty ? "Start" : "Continue"
+        guard let chapter else { return progress.isEmpty ? "Start Reading" : "Continue" }
+        if let number = chapter.number { return "\(verb) Ch. \(number.cleanNumber)" }
+        return "\(verb) \(chapter.displayTitle)"
+    }
+
     private var actions: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
+        let target = readable.toContinue(from: progress)
+        return GlassEffectContainer(spacing: 10) {
+            VStack(spacing: 10) {
                 Button {
-                    toggleLibrary()
+                    if let target { open(target.chapter, at: target.page) }
+                } label: {
+                    Label(continueLabel(target?.chapter), systemImage: "book.fill")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .font(.headline)
+                .disabled(target == nil)
+
+                Button {
+                    if libraryEntry == nil { addToLibrary() } else { removing = true }
                 } label: {
                     Label(libraryEntry == nil ? "Add to Library" : "In Library",
                           systemImage: libraryEntry == nil ? "plus" : "checkmark")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-
-                Button {
-                    if let target = continueTarget {
-                        session = ReaderSession(manga: manga, chapters: chapters, chapter: target.chapter, startPage: target.page)
-                    }
-                } label: {
-                    Label(progress.isEmpty ? "Start Reading" : "Continue", systemImage: "book.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(chapters.isEmpty)
+                .font(.subheadline.weight(.semibold))
             }
-            .controlSize(.large)
-            .font(.subheadline.weight(.semibold))
         }
         .padding(.horizontal)
     }
@@ -197,16 +242,13 @@ struct MangaDetailView: View {
         .padding(.horizontal)
     }
 
-    private var unreadChapters: [Chapter] {
-        let map = progressByChapter
-        return chapters.filter { map[$0.id]?.completed != true }
-    }
-
     private var downloadMenu: some View {
         let downloads = DownloadManager.shared
+        let map = progressByChapter
         // Chapters are listed newest first, so the oldest unread chapters are at the end.
+        let unread = readable.reversed().filter { map[$0.id]?.completed != true }
         func download(next count: Int) {
-            downloads.download(Array(unreadChapters.reversed().prefix(count)), of: manga)
+            downloads.download(Array(unread.prefix(count)), of: manga)
         }
         return Menu {
             Button("Next Chapter", systemImage: "arrow.down.circle") {
@@ -222,7 +264,7 @@ struct MangaDetailView: View {
                 download(next: .max)
             }
             Button("All Chapters", systemImage: "arrow.down.to.line") {
-                downloads.download(Array(chapters.reversed()), of: manga)
+                downloads.download(Array(readable.reversed()), of: manga)
             }
             if !downloads.downloads(for: manga.key).isEmpty {
                 Divider()
@@ -235,19 +277,60 @@ struct MangaDetailView: View {
         }
     }
 
+    private var groups: [String] { Set(chapters.map(\.group)).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+
+    private var filterMenu: some View {
+        Menu {
+            Toggle("Unread Only", systemImage: "circle", isOn: Binding(
+                get: { settings?.unreadOnly ?? false }, set: { on in change { $0.unreadOnly = on } }))
+            if !isLocal {
+                Toggle("Downloaded Only", systemImage: "arrow.down.circle", isOn: Binding(
+                    get: { settings?.downloadedOnly ?? false }, set: { on in change { $0.downloadedOnly = on } }))
+            }
+            if groups.count > 1 {
+                Menu("Translation Groups", systemImage: "person.2") {
+                    ForEach(groups, id: \.self) { group in
+                        Toggle(group.isEmpty ? "No Group" : group, isOn: Binding(
+                            get: { !hiddenGroups.contains(group) },
+                            set: { on in setHidden(on ? hiddenGroups.filter { $0 != group } : hiddenGroups + [group]) }))
+                    }
+                }
+            }
+            if settings?.isFiltering == true {
+                Button("Show All Chapters", systemImage: "xmark") {
+                    change { $0.unreadOnly = false; $0.downloadedOnly = false }
+                    setHidden([])
+                }
+            }
+            Divider()
+            Button("Select Chapters", systemImage: "checkmark.circle") { selection = [] }
+        } label: {
+            Image(systemName: settings?.isFiltering == true ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .accessibilityLabel("Filter Chapters")
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+    }
+
     private var chapterList: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let map = progressByChapter
+        let list = shown(map)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(chapters.isEmpty ? "Chapters" : "\(chapters.count) Chapters")
+                Text(chapters.isEmpty ? "Chapters"
+                     : list.count == chapters.count ? "\(chapters.count) Chapters" : "\(list.count) of \(chapters.count) Chapters")
                     .font(.title3.bold())
                 Spacer()
+                if !chapters.isEmpty { filterMenu }
                 Button {
-                    withAnimation(.snappy) { ascending.toggle() }
+                    let oldest = !oldestFirst
+                    withAnimation(.snappy) { change { $0.oldestFirst = oldest } }
                 } label: {
-                    Image(systemName: ascending ? "arrow.up" : "arrow.down")
+                    Image(systemName: oldestFirst ? "arrow.up" : "arrow.down")
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
+                .accessibilityLabel(oldestFirst ? "Oldest first" : "Newest first")
             }
             .padding(.horizontal)
             .padding(.bottom, 8)
@@ -271,10 +354,16 @@ struct MangaDetailView: View {
                     Button("Try Again") { Task { await load() } }.buttonStyle(.glass)
                 }
             } else {
-                let map = progressByChapter
+                if list.isEmpty, !chapters.isEmpty {
+                    Text("No chapters match the filter.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(32)
+                }
                 let favorites = Dictionary(self.favorites.map { ($0.chapterId, $0) }, uniquingKeysWith: { a, _ in a })
                 LazyVStack(spacing: 0) {
-                    ForEach(sortedChapters) { chapter in
+                    ForEach(list) { chapter in
                         chapterRow(chapter, progress: map[chapter.id], favorite: favorites[chapter.id])
                         Divider().padding(.leading)
                     }
@@ -285,26 +374,39 @@ struct MangaDetailView: View {
 
     private func chapterRow(_ chapter: Chapter, progress: ChapterProgress?, favorite: FavoriteChapter?) -> some View {
         HStack(spacing: 0) {
-            chapterButton(chapter, progress: progress)
-            if let favorite {
-                Button { taggingFavorite = favorite } label: {
-                    Image(systemName: "heart.fill").font(.body).foregroundStyle(.pink).padding(.horizontal, 8).padding(.vertical, 12)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Favorite. Edit tags")
+            if let selection {
+                Image(systemName: selection.contains(chapter.id) ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(.tint)
+                    .padding(.leading)
             }
-            DownloadStateButton(manga: manga, chapter: chapter)
-                .font(.title3)
-                .padding(.trailing)
+            chapterButton(chapter, progress: progress)
+            if selection == nil {
+                if let favorite {
+                    Button { taggingFavorite = favorite } label: {
+                        Image(systemName: "heart.fill").font(.body).foregroundStyle(.pink).padding(.horizontal, 8).padding(.vertical, 12)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Favorite. Edit tags")
+                }
+                DownloadStateButton(manga: manga, chapter: chapter)
+                    .font(.title3)
+                    .padding(.trailing)
+            }
         }
-        .contextMenu { chapterMenu(chapter, progress: progress, favorite: favorite) }
+        .contextMenu {
+            if selection == nil { chapterMenu(chapter, progress: progress, favorite: favorite) }
+        }
     }
 
     private func chapterButton(_ chapter: Chapter, progress: ChapterProgress?) -> some View {
         Button {
-            session = ReaderSession(manga: manga, chapters: chapters, chapter: chapter,
-                                    startPage: progress?.completed == false ? progress?.page ?? 0 : 0)
+            if selection != nil {
+                selection?.formSymmetricDifference([chapter.id])
+            } else {
+                open(chapter, at: progress?.completed == false ? progress?.page ?? 0 : 0)
+            }
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -339,6 +441,45 @@ struct MangaDetailView: View {
         .buttonStyle(.plain)
     }
 
+    private func selectionBar(_ picked: Set<String>) -> some View {
+        let listed = shown(progressByChapter)
+        let targets = chapters.filter { picked.contains($0.id) }
+        let all = !listed.isEmpty && listed.allSatisfy { picked.contains($0.id) }
+        return HStack(spacing: 4) {
+            Button(all ? "None" : "All") { selection = all ? [] : Set(listed.map(\.id)) }
+            Spacer()
+            Button("Read", systemImage: "checkmark.circle") {
+                setRead(true, chapters: targets)
+                selection = nil
+            }
+            .disabled(targets.isEmpty)
+            Button("Unread", systemImage: "circle") {
+                setRead(false, chapters: targets)
+                selection = nil
+            }
+            .disabled(targets.isEmpty)
+            if !isLocal {
+                Menu("Downloads", systemImage: "arrow.down.circle") {
+                    Button("Download", systemImage: "arrow.down.circle") {
+                        DownloadManager.shared.download(targets.reversed(), of: manga)
+                        selection = nil
+                    }
+                    Button("Delete Downloads", systemImage: "trash", role: .destructive) {
+                        for chapter in targets { DownloadManager.shared.delete(DownloadManager.id(manga: manga, chapter: chapter)) }
+                        selection = nil
+                    }
+                }
+                .disabled(targets.isEmpty)
+            }
+            Spacer()
+            Button("Done") { selection = nil }.fontWeight(.semibold)
+        }
+        .labelStyle(.iconOnly)
+        .font(.body)
+        .buttonStyle(.glass)
+        .padding(10)
+    }
+
     @ViewBuilder
     private func chapterMenu(_ chapter: Chapter, progress: ChapterProgress?, favorite: FavoriteChapter?) -> some View {
         Group {
@@ -358,7 +499,7 @@ struct MangaDetailView: View {
             } else {
                 Button("Mark as Read", systemImage: "checkmark.circle") { setRead(true, chapters: [chapter]) }
             }
-            if manga.sourceId != LocalSource.sourceId {
+            if !isLocal {
                 if DownloadManager.shared.isDownloaded(manga, chapter) {
                     Button("Delete Download", systemImage: "trash", role: .destructive) {
                         DownloadManager.shared.delete(DownloadManager.id(manga: manga, chapter: chapter))
@@ -373,6 +514,7 @@ struct MangaDetailView: View {
                 guard let index = chapters.firstIndex(where: { $0.id == chapter.id }) else { return }
                 setRead(true, chapters: Array(chapters[index...]))
             }
+            Button("Select Chapters", systemImage: "checkmark.circle") { selection = [chapter.id] }
         }
     }
 
@@ -442,15 +584,31 @@ struct MangaDetailView: View {
 
     private func show(_ list: [Chapter]) {
         let fresh = list.uniqued(), key = manga.key
+        let before = chapters
         if fresh != chapters { chapters = fresh }
         offline = false
         error = nil
         loaded = true
         Task.detached(priority: .utility) { ChapterCache.save(fresh, for: key) }
-        guard let entry = libraryEntry else { return }
-        let unread = LibraryUpdater.unread(fresh, read: readIds)
+        // The library's refresh won't see these as new any more, so they are downloaded from here.
+        if let entry = libraryEntry, !isLocal, settings?.autoDownload ?? DownloadManager.autoDownloads {
+            let new = LibraryUpdater.gained(fresh, since: before, lastCount: entry.lastChapterCount).without(groups: hiddenGroups)
+            DownloadManager.shared.download(new.reversed(), of: manga, automatic: true)
+        }
+        recount()
+        if let entry = libraryEntry, entry.lastChapterCount != fresh.count { entry.lastChapterCount = fresh.count }
+    }
+
+    private func recount(read: Set<String>? = nil) {
+        guard let entry = libraryEntry, !chapters.isEmpty else { return }
+        let unread = LibraryUpdater.unread(readable, read: read ?? readIds)
         if entry.unreadCount != unread { entry.unreadCount = unread }
-        if entry.lastChapterCount != fresh.count { entry.lastChapterCount = fresh.count }
+    }
+
+    private func setHidden(_ groups: [String]) {
+        change { $0.hiddenGroups = groups }
+        guard let entry = libraryEntry else { return }
+        entry.unreadCount = LibraryUpdater.unread(chapters.without(groups: groups), read: readIds)
     }
 
     private var readIds: Set<String> { Set(progress.filter(\.completed).map(\.chapterId)) }
@@ -469,18 +627,19 @@ struct MangaDetailView: View {
         }
     }
 
-    private func toggleLibrary() {
-        if let entry = libraryEntry {
-            CoverStore.remove(entry.key)
-            context.delete(entry)
-        } else {
-            let entry = LibraryEntry(manga: manga)
-            entry.unreadCount = LibraryUpdater.unread(chapters, read: readIds)
-            entry.lastChapterCount = chapters.count
-            context.insert(entry)
-            let hasTags = ((try? context.fetchCount(FetchDescriptor<LibraryCategory>())) ?? 0) > 0
-            if hasTags { taggingEntry = entry }
-        }
+    private func addToLibrary() {
+        let entry = LibraryEntry(manga: manga)
+        entry.unreadCount = LibraryUpdater.unread(readable, read: readIds)
+        entry.lastChapterCount = chapters.count
+        context.insert(entry)
+        let hasTags = ((try? context.fetchCount(FetchDescriptor<LibraryCategory>())) ?? 0) > 0
+        if hasTags { taggingEntry = entry }
+    }
+
+    private func removeFromLibrary() {
+        guard let entry = libraryEntry else { return }
+        CoverStore.remove(entry.key)
+        context.delete(entry)
     }
 
     private func setRead(_ read: Bool, chapters targets: [Chapter]) {
@@ -497,9 +656,7 @@ struct MangaDetailView: View {
             record.completed = read
             if !read { record.page = 0 }
         }
-        if let entry = libraryEntry {
-            let changed = targets.map(\.id)
-            entry.unreadCount = LibraryUpdater.unread(chapters, read: read ? readIds.union(changed) : readIds.subtracting(changed))
-        }
+        let changed = targets.map(\.id)
+        recount(read: read ? readIds.union(changed) : readIds.subtracting(changed))
     }
 }

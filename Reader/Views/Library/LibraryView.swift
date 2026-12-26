@@ -14,6 +14,14 @@ struct LibraryView: View {
     @AppStorage("library.unreadOnly") private var unreadOnly = false
     @AppStorage("library.autoRefresh") private var autoRefresh = true
     @AppStorage(ContentAccess.hideInLibraryKey) private var hideAdult = false
+    @AppStorage("library.layout") private var layout: LibraryLayout = .grid
+    @AppStorage("library.showContinue") private var showContinue = true
+    /// Keys of the titles ticked while several are being picked; nil otherwise.
+    @State private var selection: Set<String>?
+    @State private var removing: [String] = []
+    @State private var taggingMany = false
+    @State private var session: ReaderSession?
+    @Query(Self.recentReading) private var recent: [ChapterProgress]
     @State private var query = ""
     @State private var importing = false
     @State private var message: String?
@@ -35,6 +43,25 @@ struct LibraryView: View {
             case .unread: "Unread"
             }
         }
+    }
+
+    enum LibraryLayout: String, CaseIterable, Identifiable {
+        case grid, compact, list
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .grid: "Large Covers"
+            case .compact: "Small Covers"
+            case .list: "List"
+            }
+        }
+    }
+
+    /// The latest reading, for Continue Reading.
+    nonisolated private static var recentReading: FetchDescriptor<ChapterProgress> {
+        var descriptor = FetchDescriptor<ChapterProgress>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
+        descriptor.fetchLimit = 300
+        return descriptor
     }
 
     /// What the screen shows, worked out once per redraw.
@@ -93,7 +120,10 @@ struct LibraryView: View {
         }
     }
 
-    private let columns = [GridItem(.adaptive(minimum: 108, maximum: 180), spacing: 14)]
+    private var columns: [GridItem] {
+        layout == .compact ? [GridItem(.adaptive(minimum: 80, maximum: 110), spacing: 10)]
+            : [GridItem(.adaptive(minimum: 108, maximum: 180), spacing: 14)]
+    }
 
     var body: some View {
         let shelf = shelf
@@ -110,6 +140,9 @@ struct LibraryView: View {
                 }
                 .padding(.top, 80)
             } else {
+                if showContinue, selection == nil, query.isEmpty, shelf.activeCategory == nil {
+                    continueRow(shelf.entries)
+                }
                 shelfPicker(shelf)
                 if let status {
                     Text(status)
@@ -125,16 +158,24 @@ struct LibraryView: View {
                         Text(shelf.activeCategory == nil ? "No titles match." : "No titles have this tag yet. Touch and hold a title to tag it.")
                     }
                     .padding(.top, 40)
+                } else if layout == .list {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { entry in
+                            item(entry, categories: shelf.assignable) { listRow(entry) }
+                            Divider().padding(.leading, 76)
+                        }
+                    }
+                    .padding(.bottom, 24)
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(items) { entry in
-                            let manga = entry.manga
-                            NavigationLink(value: manga) {
+                            item(entry, categories: shelf.assignable) {
                                 CoverCard(title: entry.displayTitle, coverURL: entry.coverURLString.flatMap(URL.init(string:)),
-                                          sourceId: entry.sourceId, badge: entry.unreadCount, saved: manga)
+                                          sourceId: entry.sourceId, badge: entry.unreadCount, saved: entry.manga)
+                                    .overlay(alignment: .topLeading) {
+                                        if let selection { tick(selection.contains(entry.key)).padding(8) }
+                                    }
                             }
-                            .buttonStyle(.plain)
-                            .contextMenu { contextMenu(for: entry, categories: shelf.assignable) }
                         }
                     }
                     .padding(.horizontal)
@@ -145,6 +186,9 @@ struct LibraryView: View {
         .navigationTitle(shelf.activeCategory?.name ?? "Library")
         .searchable(text: $query, prompt: "Filter by title or tag")
         .refreshable { await Task { await refreshAll() }.value }
+        .safeAreaInset(edge: .bottom) {
+            if let selection { selectionBar(selection, shown: visible(on: shelf)) }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -152,6 +196,12 @@ struct LibraryView: View {
                         ForEach(LibrarySort.allCases) { Text($0.label).tag($0) }
                     }
                     Toggle("Unread Only", systemImage: "circle.fill", isOn: $unreadOnly)
+                    Picker("Layout", selection: $layout) {
+                        ForEach(LibraryLayout.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    Button("Select", systemImage: "checkmark.circle") { selection = [] }
+                        .disabled(shelf.entries.isEmpty)
                     Divider()
                     Button("Update Library", systemImage: "arrow.clockwise") { Task { await updateLibrary() } }
                         .disabled(updating)
@@ -173,6 +223,17 @@ struct LibraryView: View {
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: Self.importTypes, allowsMultipleSelection: true) { result in
             handleImport(result)
+        }
+        .fullScreenCover(item: $session) { ReaderView(session: $0) }
+        .sheet(isPresented: $taggingMany) {
+            ManyTagsSheet(entries: allEntries.filter { selection?.contains($0.key) == true })
+        }
+        .confirmationDialog(removing.count == 1 ? "Remove from Library?" : "Remove \(removing.count) titles from your library?",
+                            isPresented: Binding(get: { !removing.isEmpty }, set: { if !$0 { removing = [] } }),
+                            titleVisibility: .visible, presenting: removing) { keys in
+            Button("Remove", role: .destructive) { remove(keys) }
+        } message: { keys in
+            Text("\(keys.count == 1 ? "Its" : "Their") tags and the names you gave are forgotten. Reading progress stays in History.")
         }
         .sheet(isPresented: $managingShelves) {
             TagsManagerView()
@@ -248,10 +309,186 @@ struct LibraryView: View {
         } else {
             Button("Mark All as Unread", systemImage: "circle") { markAll(entry, read: false) }
         }
-        Button("Remove from Library", systemImage: "trash", role: .destructive) {
+        Button("Select", systemImage: "checkmark.circle") { selection = [entry.key] }
+        Button("Remove from Library", systemImage: "trash", role: .destructive) { removing = [entry.key] }
+    }
+
+    /// A title in the grid or list: a link to its page, or something to tick while selecting.
+    @ViewBuilder
+    private func item<Label: View>(_ entry: LibraryEntry, categories: [LibraryCategory], @ViewBuilder label: () -> Label) -> some View {
+        if selection == nil {
+            NavigationLink(value: entry.manga, label: label)
+                .buttonStyle(.plain)
+                .contextMenu { contextMenu(for: entry, categories: categories) }
+        } else {
+            Button { selection?.formSymmetricDifference([entry.key]) } label: { label() }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private func tick(_ on: Bool) -> some View {
+        Image(systemName: on ? "checkmark.circle.fill" : "circle")
+            .font(.title2)
+            .foregroundStyle(.white, on ? Color.accentColor : Color.black.opacity(0.4))
+            .accessibilityLabel(on ? "Selected" : "Not selected")
+    }
+
+    private func listRow(_ entry: LibraryEntry) -> some View {
+        HStack(spacing: 12) {
+            if let selection { tick(selection.contains(entry.key)) }
+            CoverCard(title: "", coverURL: entry.coverURLString.flatMap(URL.init(string:)), sourceId: entry.sourceId, saved: entry.manga)
+                .frame(width: 48)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.displayTitle).font(.body.weight(.semibold)).lineLimit(2)
+                Text(entry.unreadCount > 0 ? "\(entry.unreadCount) unread" : "Up to date")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .contentShape(.rect)
+    }
+
+    // MARK: Continue Reading
+
+    private struct Resume: Identifiable {
+        let entry: LibraryEntry
+        let record: ChapterProgress
+        var id: String { entry.key }
+    }
+
+    /// Titles in the library with something left to read, the latest first.
+    private func resumable(_ entries: [LibraryEntry]) -> [Resume] {
+        let known = Dictionary(entries.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        var seen = Set<String>()
+        var result: [Resume] = []
+        for record in recent where result.count < 10 && seen.insert(record.mangaKey).inserted {
+            if let entry = known[record.mangaKey], !record.completed || entry.unreadCount > 0 {
+                result.append(Resume(entry: entry, record: record))
+            }
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private func continueRow(_ entries: [LibraryEntry]) -> some View {
+        let items = resumable(entries)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Continue Reading").font(.headline).padding(.horizontal)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 12) {
+                        ForEach(items) { item in
+                            Button { resume(item.entry) } label: { continueCard(item) }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    NavigationLink(value: item.entry.manga) { Label("Open Title", systemImage: "book") }
+                                }
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func continueCard(_ item: Resume) -> some View {
+        HStack(spacing: 10) {
+            CoverCard(title: "", coverURL: item.entry.coverURLString.flatMap(URL.init(string:)), sourceId: item.entry.sourceId,
+                      saved: item.entry.manga)
+                .frame(width: 46)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.entry.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(item.record.completed ? "Next after \(item.record.chapterTitle)" : item.record.chapterTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if !item.record.completed, item.record.pageCount > 0 {
+                    ProgressView(value: Double(item.record.page + 1), total: Double(item.record.pageCount))
+                }
+            }
+            .frame(width: 150, alignment: .leading)
+        }
+        .padding(8)
+        .background(.fill.tertiary, in: .rect(cornerRadius: 16))
+        .contentShape(.rect)
+    }
+
+    /// Opens the reader where the title was left. Without a saved chapter list, only the chapter that was read.
+    private func resume(_ entry: LibraryEntry) {
+        let key = entry.key, manga = entry.manga
+        let records = (try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.mangaKey == key }))) ?? []
+        let hidden = TitleSettings.find(key, in: context)?.hiddenGroups ?? []
+        let last = records.max { $0.updatedAt < $1.updatedAt }
+        Task {
+            var list = await Task.detached(priority: .userInitiated) { ChapterCache.load(for: key) }.value?.uniqued() ?? []
+            list = list.filter { $0.id == last?.chapterId || !hidden.contains($0.group) }
+            if list.isEmpty, let chapter = last?.chapter { list = [chapter] }
+            guard let target = list.toContinue(from: records) else {
+                message = "Open this title once so its chapters are known."
+                return
+            }
+            session = ReaderSession(manga: manga, chapters: list, chapter: target.chapter, startPage: target.page)
+        }
+    }
+
+    // MARK: Selection
+
+    private func selectionBar(_ picked: Set<String>, shown: [LibraryEntry]) -> some View {
+        let targets = allEntries.filter { picked.contains($0.key) }
+        let all = !shown.isEmpty && shown.allSatisfy { picked.contains($0.key) }
+        return HStack(spacing: 6) {
+            Button(all ? "None" : "All") { selection = all ? [] : Set(shown.map(\.key)) }
+            Spacer()
+            Button("Tags", systemImage: "tag") { taggingMany = true }
+                .disabled(targets.isEmpty)
+            Menu("Mark", systemImage: "checkmark.circle") {
+                Button("Mark as Read", systemImage: "checkmark.circle") { markMany(targets, read: true) }
+                Button("Mark as Unread", systemImage: "circle") { markMany(targets, read: false) }
+                Button("Download Unread", systemImage: "arrow.down.circle") { downloadUnread(targets) }
+            }
+            .disabled(targets.isEmpty)
+            Button("Remove", systemImage: "trash", role: .destructive) { removing = targets.map(\.key) }
+                .disabled(targets.isEmpty)
+            Spacer()
+            Button("Done") { selection = nil }.fontWeight(.semibold)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .padding(10)
+    }
+
+    private func markMany(_ entries: [LibraryEntry], read: Bool) {
+        let skipped = entries.filter { !LibraryUpdater.markAll($0, read: read, context: context) }.count
+        if skipped > 0 { message = "\(skipped) title\(skipped == 1 ? " has" : "s have") no saved chapter list yet. Open \(skipped == 1 ? "it" : "them") once, then try again." }
+        selection = nil
+    }
+
+    private func downloadUnread(_ entries: [LibraryEntry]) {
+        var count = 0
+        for entry in entries where entry.sourceId != LocalSource.sourceId {
+            let key = entry.key
+            let read = (try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.mangaKey == key && $0.completed }))) ?? []
+            let ids = Set(read.map(\.chapterId))
+            let hidden = TitleSettings.find(key, in: context)?.hiddenGroups ?? []
+            let unread = (ChapterCache.load(for: key)?.uniqued() ?? []).without(groups: hidden).filter { !ids.contains($0.id) }
+            count += unread.count
+            DownloadManager.shared.download(unread.reversed(), of: entry.manga)
+        }
+        message = count == 0 ? "There is nothing unread to download." : "\(count) chapter\(count == 1 ? "" : "s") added to the download queue."
+        selection = nil
+    }
+
+    private func remove(_ keys: [String]) {
+        for entry in allEntries where keys.contains(entry.key) {
             CoverStore.remove(entry.key)
             context.delete(entry)
         }
+        removing = []
+        selection = nil
     }
 
     // MARK: Actions

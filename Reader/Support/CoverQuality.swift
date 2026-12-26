@@ -36,6 +36,12 @@ final class CoverSettings {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: Self.key) }
     }
 
+    /// After a backup brought its settings.
+    func reload() {
+        let saved = CoverQuality(rawValue: UserDefaults.standard.string(forKey: Self.key) ?? "") ?? .standard
+        if quality != saved { quality = saved }
+    }
+
     private init() {
         quality = CoverQuality(rawValue: UserDefaults.standard.string(forKey: Self.key) ?? "") ?? .standard
     }

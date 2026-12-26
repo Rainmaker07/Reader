@@ -5,6 +5,7 @@ import Translation
 struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(SourceManager.self) private var manager
     @AppStorage("reader.mode") private var defaultMode: ReadingMode = .rightToLeft
     @AppStorage("reader.useSourceMode") private var useSourceMode = true
@@ -20,6 +21,21 @@ struct ReaderView: View {
     /// Went on with the title itself after the last favorite.
     @State private var leftFavorites = false
     @State private var pull = PullState()
+    @AppStorage("reader.dimming") private var dimming = 0.0
+    @AppStorage("reader.cropBorders") private var cropBorders = false
+    @AppStorage("reader.scrollSpeed") private var scrollSpeed = 3.0
+    @AppStorage("reader.stripTaps") private var stripTaps = true
+    @AppStorage(PrivateReading.key) private var privately = false
+    @State private var strip = StripControl()
+    @State private var autoScrolling = false
+    @State private var showingOptions = false
+    @State private var showingChapters = false
+    /// A tap in the middle that may still become a double tap.
+    @State private var middleTap: Task<Void, Never>?
+    @State private var clock = ReadingClock()
+    /// The page reached but not yet written down. Writing redraws the screens behind the reader, so it waits for a pause.
+    @State private var unsaved: Int?
+    @State private var saver: Task<Void, Never>?
     @State private var switching: Task<Void, Never>?
     @State private var chapter: Chapter
     @State private var pages: [Page] = []
@@ -40,6 +56,9 @@ struct ReaderView: View {
     /// Set while Korean text is being translated. Changing it makes the system hand out a new session.
     @State private var translation: TranslationSession.Configuration?
     @State private var translateAhead: Task<Void, Never>?
+    /// What this title's pages are written in, as far as known.
+    @State private var language: PageLanguage?
+    @State private var choosingLanguage = false
     private let translator = PageTranslator.shared
 
     init(session: ReaderSession) {
@@ -48,8 +67,12 @@ struct ReaderView: View {
         _pendingStart = State(initialValue: session.startPage)
     }
 
-    private var activeMode: ReadingMode {
-        mode ?? session.manga.readingMode(default: defaultMode, sourceChooses: useSourceMode)
+    private var automaticMode: ReadingMode { session.manga.readingMode(default: defaultMode, sourceChooses: useSourceMode) }
+    private var activeMode: ReadingMode { mode ?? automaticMode }
+    /// Not for a strip, where pages of different widths would no longer line up.
+    private var crops: Bool { cropBorders && activeMode != .webtoon }
+    private var pageTranslation: PageTranslation? {
+        translation == nil ? nil : PageTranslation(manga: session.manga, language: translator.language)
     }
     private var chapterIndex: Int? { session.chapters.firstIndex { $0.id == chapter.id } }
     /// Chapters are listed newest first, so the "next" chapter has a lower index.
@@ -96,23 +119,57 @@ struct ReaderView: View {
     private var pullsToNext: Bool { pullToNext && nextStep != nil }
 
     var body: some View {
-        surface
+        scrollingItself
             .sheet(item: $taggingFavorite) { EntryTagsSheet(entry: $0) }
             .sheet(item: $choosingCover) { favorite in
                 CoverPicker(favorite: favorite, pages: pages, headers: headers, start: pages.isEmpty ? nil : min(current ?? 0, pages.count - 1))
             }
             .onChange(of: followFavorites) { leftFavorites = false }
+            .sheet(isPresented: $showingOptions) {
+                ReaderOptions(mode: Binding(get: { mode }, set: { choose($0) }), automatic: automaticMode,
+                              isStrip: activeMode == .webtoon, title: session.manga.title)
+            }
+            .sheet(isPresented: $showingChapters) {
+                ReaderChapterList(mangaKey: session.manga.key, chapters: session.chapters, current: chapter.id) { target in
+                    leftFavorites = true
+                    open(target)
+                }
+            }
+            .confirmationDialog("Translate From", isPresented: $choosingLanguage, titleVisibility: .visible) {
+                ForEach(PageLanguage.allCases) { choice in Button(choice.label) { translate(from: choice) } }
+            } message: {
+                Text("Which language is this title in? It is translated into English.")
+            }
     }
 
-    private var surface: some View {
+    /// Leaving the app, and scrolling or turning pages by itself.
+    private var scrollingItself: some View {
+        surface
+            .onChange(of: scenePhase) { _, phase in
+                guard phase != .active else { return }
+                clock.rest()
+                flushProgress()
+                // The app saves the encrypted library at the same moment, maybe before this page was in it.
+                Vault.shared.flushNow()
+            }
+            .onChange(of: autoScrolling && !overlay && !showingOptions && !showingChapters, initial: true) { _, runs in
+                if runs, activeMode == .webtoon { strip.startScrolling() } else { strip.stopScrolling() }
+            }
+            .onChange(of: scrollSpeed, initial: true) { strip.speed = ScrollSpeed.points(scrollSpeed) }
+            .task(id: AutoTurn(on: autoScrolling && !overlay && !showingOptions && !showingChapters && activeMode.isPaged && !loading,
+                               page: current, speed: scrollSpeed)) { await turnAutomatically() }
+    }
+
+    private var screen: some View {
         GeometryReader { geo in
             ZStack {
                 Color.black.ignoresSafeArea()
                 content(size: geo.size)
                     .ignoresSafeArea()
                     .onTapGesture(coordinateSpace: .global) { location in
-                        handleTap(at: location, width: geo.size.width)
+                        handleTap(at: location, size: CGSize(width: geo.size.width, height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom))
                     }
+                Color.black.opacity(dimming).ignoresSafeArea().allowsHitTesting(false)
             }
         }
         .overlay(alignment: .top) { if overlay { topBar.transition(.move(edge: .top).combined(with: .opacity)) } }
@@ -127,22 +184,33 @@ struct ReaderView: View {
                presenting: translator.problem) { _ in
             Button("OK", role: .cancel) {}
         } message: { Text($0) }
-        .onChange(of: translator.problem) { _, problem in if problem != nil { setTranslating(false) } }
+        .onChange(of: translator.problem) { _, problem in if problem != nil { stopTranslating() } }
+    }
+
+    /// Follows the page being read, from opening the reader to closing it.
+    private var surface: some View {
+        screen
         .onChange(of: current) { _, newValue in
             // While a new chapter's pages are being laid out there is no position yet, which isn't page 1.
             guard let index = newValue, !pages.isEmpty else { return }
-            saveProgress(index)
+            turned(to: index)
             prefetch(from: index + 1)
             translatePages(from: index + 1)
             if index >= pages.count - 4 { preloadNextChapter() }
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = keepAwake
-            if translation == nil, translator.titles.contains(session.manga.key) { setTranslating(true) }
+            strip.onEnd = { endOfStrip() }
+            readTitleSettings()
+            if translation == nil, let saved = translator.titles[session.manga.key] { translate(from: saved) }
         }
-        .onChange(of: keepAwake) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
+        .onChange(of: keepAwake || autoScrolling) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            strip.stopScrolling()
+            middleTap?.cancel()
+            clock.rest()
+            flushProgress()
             deleteFinished()
             translateAhead?.cancel()
             switching?.cancel()
@@ -204,7 +272,7 @@ struct ReaderView: View {
     private func pageViews(size: CGSize, zoomable: Bool) -> some View {
         ForEach(pages.indices, id: \.self) { index in
             PageView(page: pages[index], index: index, headers: headers, zoomable: zoomable, fit: true,
-                     translating: translation != nil ? session.manga : nil)
+                     cropped: crops, translating: pageTranslation)
                 .frame(width: size.width, height: size.height)
                 .environment(\.layoutDirection, .leftToRight)
                 .id(index)
@@ -222,7 +290,7 @@ struct ReaderView: View {
             LazyVStack(spacing: 0) {
                 ForEach(pages.indices, id: \.self) { index in
                     PageView(page: pages[index], index: index, headers: headers, zoomable: false, fit: false,
-                             translating: translation != nil ? session.manga : nil)
+                             translating: pageTranslation)
                         .frame(width: size.width)
                         .id(index)
                 }
@@ -233,11 +301,13 @@ struct ReaderView: View {
                     .id(pages.count)
             }
             .scrollTargetLayout()
+            .background { ScrollFinder(control: strip) }
         }
         .scrollPosition(id: $current, anchor: .top)
-        .modifier(PullToNextModifier(vertical: true, enabled: pullsToNext, pull: pull) { finishAndGoOn() })
+        .modifier(StripPull(strip: strip, enabled: pullsToNext, pull: pull) { finishAndGoOn() })
         .id(chapterKey)
         .scrollIndicators(.hidden)
+        .modifier(StripZoom(control: strip, size: size))
     }
 
     /// The end of a webtoon strip.
@@ -302,26 +372,45 @@ struct ReaderView: View {
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
 
-                VStack(spacing: 1) {
-                    Text(session.manga.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(chapter.displayTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Button { showingChapters = true } label: {
+                    VStack(spacing: 1) {
+                        Text(session.manga.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        HStack(spacing: 4) {
+                            if privately { Image(systemName: "eyeglasses").accessibilityLabel("Private Reading") }
+                            Text(chapter.displayTitle).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(.capsule)
+                    .glassEffect(.regular.interactive(), in: .capsule)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
-                .glassEffect(.regular, in: .capsule)
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows all chapters")
 
-                Button {
-                    setTranslating(translation == nil)
+                Menu {
+                    if translation != nil {
+                        Button("Show Original", systemImage: "xmark") { stopTranslating() }
+                    }
+                    Picker("Translate From", selection: Binding(get: { translation == nil ? nil : language },
+                                                                set: { if let choice = $0 { translate(from: choice) } })) {
+                        ForEach(PageLanguage.allCases) { Text($0.label).tag(PageLanguage?.some($0)) }
+                    }
                 } label: {
                     Image(systemName: "translate").font(.body.weight(.semibold)).frame(width: 22, height: 22)
                         .foregroundStyle(translation != nil ? Color.accentColor : Color.primary)
                         .symbolEffect(.pulse, isActive: translation != nil && translator.working > 0)
+                } primaryAction: {
+                    if translation != nil { stopTranslating() } else if let language { translate(from: language) } else { choosingLanguage = true }
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
-                .accessibilityLabel("Translate Korean to English")
+                .accessibilityLabel("Translate to English")
                 .accessibilityAddTraits(translation != nil ? .isSelected : [])
 
                 FavoriteLookup(key: chapterKey) { menu(favorite: $0) }
@@ -340,13 +429,14 @@ struct ReaderView: View {
             if !session.queue.isEmpty {
                 Toggle("Continue with Next Favorite", systemImage: "heart.text.square", isOn: $followFavorites)
             }
-            Toggle("Scroll On to Next Chapter", systemImage: "arrow.down.to.line", isOn: $pullToNext)
-            Picker("Reading Mode", selection: Binding(get: { activeMode }, set: { mode = $0 })) {
-                ForEach(ReadingMode.allCases) { m in
-                    Label(m.label, systemImage: m.symbol).tag(m)
-                }
+            Divider()
+            Button(autoScrolling ? "Stop Auto-Scroll" : "Auto-Scroll", systemImage: autoScrolling ? "stop.fill" : "play.fill") {
+                autoScrolling.toggle()
+                if autoScrolling { overlay = false }
             }
-            Toggle("Keep Screen Awake", isOn: $keepAwake)
+            .disabled(pages.isEmpty)
+            Toggle("Private Reading", systemImage: "eyeglasses", isOn: $privately)
+            Button("Reader Options…", systemImage: "slider.horizontal.3") { showingOptions = true }
         } label: {
             Image(systemName: "ellipsis").font(.body.weight(.semibold)).frame(width: 22, height: 22)
         }
@@ -368,6 +458,15 @@ struct ReaderView: View {
     }
 
     private var bottomBar: some View {
+        VStack(spacing: 10) {
+            if autoScrolling {
+                AutoScrollBar { overlay = false } stop: { autoScrolling = false }
+            }
+            controls
+        }
+    }
+
+    private var controls: some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
                 Button {
@@ -424,36 +523,71 @@ struct ReaderView: View {
 
     // MARK: Behaviour
 
-    private func setTranslating(_ on: Bool) {
+    /// What was chosen for this title before, or what its source says.
+    private func readTitleSettings() {
+        let settings = TitleSettings.find(session.manga.key, in: context)
+        mode = settings?.mode
+        language = settings?.pageLanguage ?? PageLanguage.guess(
+            chapter: chapter, source: manager.source(id: session.manga.sourceId)?.info.language, tags: session.manga.tags)
+    }
+
+    private func choose(_ new: ReadingMode?) {
+        mode = new
+        strip.reset()
+        if !privately { TitleSettings.edit(session.manga, in: context) { $0.mode = new } }
+    }
+
+    private func translate(from new: PageLanguage) {
         translateAhead?.cancel()
-        if on {
-            translator.titles.insert(session.manga.key)
-            translator.start()
-            translation = PageTranslator.configuration
-            translatePages(from: (current ?? 0) + 1)
-        } else {
-            translator.titles.remove(session.manga.key)
-            translator.stop()
-            translation = nil
+        if translation != nil { translator.stop() }
+        if language != new {
+            language = new
+            if !privately { TitleSettings.edit(session.manga, in: context) { $0.pageLanguage = new } }
         }
+        translator.titles[session.manga.key] = new
+        translator.start(new)
+        translation = PageTranslator.configuration(new)
+        translatePages(from: (current ?? 0) + 1)
+    }
+
+    private func stopTranslating() {
+        translateAhead?.cancel()
+        translator.titles[session.manga.key] = nil
+        translator.stop()
+        translation = nil
     }
 
     /// Translates the next pages while this one is being read.
     private func translatePages(from index: Int) {
-        guard translation != nil, index < pages.count else { return }
+        guard translation != nil, index < pages.count, let language else { return }
         translateAhead?.cancel()
         let upcoming = Array(pages[index...].prefix(ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 3))
-        let headers = headers, manga = session.manga
-        translateAhead = Task { await translator.translateAhead(upcoming, headers: headers, manga: manga) }
+        let headers = headers, manga = session.manga, cropped = crops
+        translateAhead = Task {
+            await translator.translateAhead(upcoming, headers: headers, manga: manga, language: language, cropped: cropped)
+        }
     }
 
-    private func handleTap(at location: CGPoint, width: CGFloat) {
+    private func handleTap(at location: CGPoint, size: CGSize) {
         if translation != nil, BubbleLayer.toggleBubble(at: location) { return }
-        guard activeMode.isPaged, !pages.isEmpty else {
+        guard !pages.isEmpty else {
             overlay.toggle()
             return
         }
-        let third = width / 3
+        guard activeMode.isPaged else {
+            if stripTaps, !autoScrolling, location.y < size.height * 0.22 {
+                strip.step(forward: false)
+            } else if stripTaps, !autoScrolling, location.y > size.height * 0.78 {
+                strip.step(forward: true)
+            } else {
+                tapMiddle { strip.toggleZoom(at: location.x, size: size) }
+            }
+            return
+        }
+        // Pages are turned at the first tap, without waiting for a second. Zooming by double tap is for the middle,
+        // and for anywhere once a page is zoomed in.
+        guard !ZoomableImage.ZoomView.isZoomed else { return tapMiddle {} }
+        let width = size.width, third = width / 3
         let index = current ?? 0
         let forward = activeMode == .rightToLeft ? location.x < third : location.x > width - third
         let backward = activeMode == .rightToLeft ? location.x > width - third : location.x < third
@@ -463,8 +597,53 @@ struct ReaderView: View {
         } else if backward {
             withAnimation(.snappy) { current = max(index - 1, 0) }
         } else {
+            tapMiddle {}
+        }
+    }
+
+    /// One tap shows or hides the bars, once it is clear that no second one follows. A page zooms by itself.
+    private func tapMiddle(twice: () -> Void) {
+        if let middleTap {
+            middleTap.cancel()
+            self.middleTap = nil
+            twice()
+            return
+        }
+        middleTap = Task {
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            middleTap = nil
             overlay.toggle()
         }
+    }
+
+    // MARK: Scrolling by itself
+
+    private struct AutoTurn: Equatable {
+        var on: Bool
+        var page: Int?
+        var speed: Double
+    }
+
+    private func turnAutomatically() async {
+        guard autoScrolling, !overlay, !showingOptions, !showingChapters, activeMode.isPaged, !loading, !pages.isEmpty else { return }
+        try? await Task.sleep(for: .seconds(ScrollSpeed.secondsPerPage(scrollSpeed)))
+        guard !Task.isCancelled else { return }
+        let next = (current ?? 0) + 1
+        if next < pages.count {
+            withAnimation(.smooth(duration: 0.35)) { current = next }
+        } else {
+            endOfStrip()
+        }
+    }
+
+    /// Goes on to the next chapter, unless that is turned off or there is none.
+    private func endOfStrip() {
+        guard autoScrolling, !loading else { return }
+        if pullsToNext { return finishAndGoOn() }
+        saveProgress(pages.count - 1)
+        autoScrolling = false
+        overlay = true
     }
 
     /// From the end of a chapter. A short last page may never have been the one at the top of the screen.
@@ -495,6 +674,9 @@ struct ReaderView: View {
 
     /// Nothing of the old chapter may be left when the new one starts, or its page would be saved for the wrong one.
     private func leaveChapter() {
+        clock.rest()
+        flushProgress()
+        strip.reset()
         loading = true
         error = nil
         pages = []
@@ -516,8 +698,9 @@ struct ReaderView: View {
         pendingStart = savedPage(stop.key)
         session.queueIndex = index
         switching?.cancel()
+        let hidden = TitleSettings.find(stop.manga.key, in: context)?.hiddenGroups ?? []
         switching = Task {
-            let found = await ChapterPages.place(stop.chapter, mangaKey: stop.manga.key)
+            let found = await ChapterPages.place(stop.chapter, mangaKey: stop.manga.key, hidden: hidden)
             guard !Task.isCancelled else { return }
             let sameTitle = session.manga.key == stop.manga.key
             session.manga = stop.manga
@@ -526,12 +709,11 @@ struct ReaderView: View {
             deleteFinished()
             guard !sameTitle else { return }
             // Reading mode and translation belong to a title.
-            mode = nil
+            readTitleSettings()
             lastTouched = .distantPast
-            let translate = translator.titles.contains(stop.manga.key)
-            if translate, translation == nil {
-                setTranslating(true)
-            } else if !translate, translation != nil {
+            if let saved = translator.titles[stop.manga.key] {
+                if translation == nil || translator.language != saved { translate(from: saved) }
+            } else if translation != nil {
                 translateAhead?.cancel()
                 translator.stop()
                 translation = nil
@@ -570,9 +752,16 @@ struct ReaderView: View {
     private func show(_ loaded: [Page]) {
         error = nil
         pages = loaded
-        let start = min(pendingStart, max(loaded.count - 1, 0))
+        var start = pendingStart
+        // The chapter was split into another number of pages where it was read before (in another source).
+        if start > 0, let record = record(chapterKey), !record.completed, record.page == start, record.pageCount > 0,
+           record.pageCount != loaded.count {
+            start = start * loaded.count / record.pageCount
+        }
+        start = min(start, max(loaded.count - 1, 0))
         current = start
         loading = false
+        if !privately { clock.turned(to: start, of: chapterKey) }
         saveProgress(start)
         prefetch(from: start + 1)
         translatePages(from: start + 1)
@@ -588,8 +777,8 @@ struct ReaderView: View {
     private func prefetch(from index: Int) {
         guard index < pages.count else { return }
         let upcoming = Array(pages[index...].prefix(10))
-        let headers = headers
-        Task { await ImageLoader.shared.prefetch(upcoming, headers: headers) }
+        let headers = headers, cropped = crops
+        Task { await ImageLoader.shared.prefetch(upcoming, headers: headers, cropped: cropped) }
     }
 
     /// Near the end of a chapter, fetch the next chapter's page list and its first pages so it opens instantly.
@@ -614,11 +803,35 @@ struct ReaderView: View {
         }
     }
 
-    private func saveProgress(_ index: Int) {
+    private func record(_ key: String) -> ChapterProgress? {
+        try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.key == key })).first
+    }
+
+    /// A page is on screen. It is written down once it stays there for a moment, or when the chapter is left.
+    private func turned(to index: Int) {
         guard !pages.isEmpty else { return }
+        if !privately { clock.turned(to: min(index, pages.count - 1), of: chapterKey) }
+        guard index < pages.count - 1 else { return saveProgress(index) }
+        unsaved = index
+        saver?.cancel()
+        saver = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { flushProgress() }
+        }
+    }
+
+    private func flushProgress() {
+        if let unsaved { saveProgress(unsaved) } else if !privately { clock.save(in: context) }
+    }
+
+    private func saveProgress(_ index: Int) {
+        saver?.cancel()
+        unsaved = nil
+        guard !pages.isEmpty, !privately else { return }
         let key = chapterKey
-        let descriptor = FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.key == key })
-        let record = (try? context.fetch(descriptor).first) ?? {
+        if index >= pages.count - 1 { clock.finished(key) }
+        clock.save(in: context)
+        let record = record(key) ?? {
             let p = ChapterProgress(manga: session.manga, chapter: chapter)
             context.insert(p)
             return p
@@ -657,6 +870,24 @@ private struct FavoriteLookup<Content: View>: View {
     var body: some View { content(matches.first) }
 }
 
+/// Pulling a strip on to the next chapter, which a zoomed strip doesn't do: there the end is also where one looks around.
+private struct StripPull: ViewModifier {
+    let strip: StripControl
+    let enabled: Bool
+    let pull: PullState
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.modifier(PullToNextModifier(vertical: true, enabled: enabled && !strip.isZoomed, pull: pull, action: action))
+    }
+}
+
+/// The title and language of pages that are being translated.
+struct PageTranslation: Equatable {
+    var manga: Manga
+    var language: PageLanguage
+}
+
 /// One page, loaded lazily. Paged mode pages can be pinch-zoomed.
 struct PageView: View {
     let page: Page
@@ -664,28 +895,41 @@ struct PageView: View {
     let headers: [String: String]
     let zoomable: Bool
     let fit: Bool
-    /// The title, while its pages are being translated.
-    let translating: Manga?
+    /// Without the empty margin around it.
+    let cropped: Bool
+    /// Set while pages are being translated.
+    let translating: PageTranslation?
 
     @State private var image: UIImage?
+    @State private var imageIsCropped: Bool
     @State private var bubbles: [TranslatedBubble] = []
     @State private var failed: String?
 
-    init(page: Page, index: Int, headers: [String: String], zoomable: Bool, fit: Bool, translating: Manga? = nil) {
+    init(page: Page, index: Int, headers: [String: String], zoomable: Bool, fit: Bool, cropped: Bool = false, translating: PageTranslation? = nil) {
         self.page = page
         self.index = index
         self.headers = headers
         self.zoomable = zoomable
         self.fit = fit
+        self.cropped = cropped
         self.translating = translating
         // A page that was prefetched shows on the first frame, with no spinner.
-        _image = State(initialValue: ImageLoader.shared.cachedImage(for: page))
-        if translating != nil { _bubbles = State(initialValue: TranslationStore.peek(ImageLoader.cacheKey(page)) ?? []) }
+        _image = State(initialValue: ImageLoader.shared.cachedImage(for: page, cropped: cropped))
+        _imageIsCropped = State(initialValue: cropped)
+        if let translating {
+            _bubbles = State(initialValue: TranslationStore.peek(PageTranslator.key(page, language: translating.language, cropped: cropped)) ?? [])
+        }
+    }
+
+    private struct LoadKey: Equatable {
+        var page: Page
+        var cropped: Bool
     }
 
     private struct TranslationKey: Equatable {
         var page: Page
-        var ready: Bool
+        var language: PageLanguage?
+        var picture: ObjectIdentifier?
     }
 
     private var shownBubbles: [TranslatedBubble] { translating == nil ? [] : bubbles }
@@ -722,9 +966,13 @@ struct PageView: View {
                     .frame(maxHeight: fit ? .infinity : nil)
             }
         }
-        .task(id: page) { await load() }
-        .task(id: TranslationKey(page: page, ready: translating != nil && image != nil)) { await translate() }
-        .onAppear { if image == nil { image = ImageLoader.shared.cachedImage(for: page) } }
+        .task(id: LoadKey(page: page, cropped: cropped)) { await load() }
+        .task(id: TranslationKey(page: page, language: translating?.language, picture: image.map(ObjectIdentifier.init))) { await translate() }
+        .onAppear {
+            guard image == nil else { return }
+            image = ImageLoader.shared.cachedImage(for: page, cropped: cropped)
+            imageIsCropped = cropped
+        }
         // Off-screen pages give their pixels back; they come back from the cache when scrolled to again.
         .onDisappear { image = nil }
     }
@@ -739,17 +987,24 @@ struct PageView: View {
     private func translate() async {
         guard let translating, let image else { return }
         // Trouble is reported once, by the reader, not on every page.
-        guard let found = try? await PageTranslator.shared.bubbles(for: page, image: image, manga: translating) else { return }
+        let isCropped = imageIsCropped
+        if TranslationStore.peek(PageTranslator.key(page, language: translating.language, cropped: isCropped)) == nil { bubbles = [] }
+        guard let found = try? await PageTranslator.shared.bubbles(
+            for: page, image: image, manga: translating.manga, language: translating.language, cropped: isCropped) else { return }
         if !Task.isCancelled { bubbles = found }
     }
 
     private func load() async {
         failed = nil
-        if image != nil { return }
+        if image != nil, imageIsCropped == cropped { return }
         do {
-            let loaded = try await ImageLoader.shared.image(for: page, headers: headers)
+            let loaded = cropped ? try await ImageLoader.shared.croppedImage(for: page, headers: headers)
+                : try await ImageLoader.shared.image(for: page, headers: headers)
             // Scrolled away in the meantime: it stays in the cache, not in the view.
-            if !Task.isCancelled { image = loaded }
+            if !Task.isCancelled {
+                image = loaded
+                imageIsCropped = cropped
+            }
         } catch {
             guard !Task.isCancelled else { return }
             failed = error.localizedDescription
@@ -773,9 +1028,14 @@ struct ZoomableImage: UIViewRepresentable {
     final class ZoomView: UIScrollView, UIScrollViewDelegate {
         private let imageView = UIImageView()
         private let bubbleLayer = BubbleLayer()
+        private static let all = NSHashTable<ZoomView>.weakObjects()
+
+        /// Whether the page on screen is zoomed in.
+        static var isZoomed: Bool { all.allObjects.contains { $0.window != nil && $0.zoomScale > 1.01 } }
 
         override init(frame: CGRect) {
             super.init(frame: frame)
+            Self.all.add(self)
             delegate = self
             minimumZoomScale = 1
             maximumZoomScale = 4
@@ -818,6 +1078,9 @@ struct ZoomableImage: UIViewRepresentable {
             if zoomScale > 1 {
                 setZoomScale(1, animated: true)
             } else {
+                // The sides turn pages.
+                let side = gesture.location(in: nil).x / max(window?.bounds.width ?? 1, 1)
+                guard (1.0 / 3...2.0 / 3).contains(side) else { return }
                 let point = gesture.location(in: imageView)
                 let size = CGSize(width: bounds.width / 2.5, height: bounds.height / 2.5)
                 zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height), animated: true)
