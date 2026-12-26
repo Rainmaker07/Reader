@@ -10,6 +10,7 @@ struct MangaDetailView: View {
     @Query private var favorites: [FavoriteChapter]
     @State private var taggingFavorite: FavoriteChapter?
     @State private var choosingCover: FavoriteChapter?
+    @State private var viewingCover = false
 
     @State private var manga: Manga
     @State private var chapters: [Chapter] = []
@@ -102,6 +103,9 @@ struct MangaDetailView: View {
             EntryTagsSheet(entry: favorite)
         }
         .sheet(item: $choosingCover) { CoverPicker(favorite: $0) }
+        .fullScreenCover(isPresented: $viewingCover) {
+            if let url = manga.coverURL { CoverViewer(url: url, sourceId: manga.sourceId) }
+        }
     }
 
     // MARK: Sections
@@ -118,8 +122,13 @@ struct MangaDetailView: View {
 
     private var header: some View {
         HStack(alignment: .bottom, spacing: 16) {
-            CoverCard(title: "", coverURL: manga.coverURL, sourceId: manga.sourceId)
-                .frame(width: 128)
+            Button { viewingCover = true } label: {
+                CoverCard(title: "", coverURL: manga.coverURL, sourceId: manga.sourceId)
+            }
+            .buttonStyle(.plain)
+            .disabled(manga.coverURL == nil)
+            .accessibilityLabel("View Cover")
+            .frame(width: 128)
             VStack(alignment: .leading, spacing: 6) {
                 Text(manga.title)
                     .font(.title2.bold())

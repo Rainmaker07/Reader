@@ -72,6 +72,16 @@ struct SettingsView: View {
             }
 
             Section {
+                Picker("Cover Quality", selection: Binding(get: { CoverSettings.shared.quality }, set: { CoverSettings.shared.quality = $0 })) {
+                    ForEach(CoverQuality.allCases) { Text($0.label).tag($0) }
+                }
+            } header: {
+                Text("Covers")
+            } footer: {
+                Text("High asks sites for a larger cover where Hardback knows how, and uses more data and storage. Data Saver uses less of both. How sharp a cover gets depends on what its site offers. Tap the cover on a title's page to see it in full.")
+            }
+
+            Section {
                 Picker("Request Limit", selection: $rateMode) {
                     ForEach(RateLimiter.Mode.allCases) { Text($0.label).tag($0) }
                 }

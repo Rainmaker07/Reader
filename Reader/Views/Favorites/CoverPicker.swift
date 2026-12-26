@@ -62,7 +62,7 @@ struct CoverPicker: View {
             }
             .navigationDestination(for: Int.self) { index in
                 if pages.indices.contains(index) {
-                    CoverCropView(page: pages[index], headers: headers) { data in
+                    CoverCropView(pages: pages, headers: headers, start: index) { data in
                         favorite.coverData = data
                         dismiss()
                     }
@@ -96,13 +96,20 @@ private struct PageThumbnail: View {
     let number: Int
     let headers: [String: String]
     @State private var image: UIImage?
+    @State private var failed = false
 
     var body: some View {
         Color.secondary.opacity(0.15)
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
             // From the top: the start of a long strip says more than its middle.
             .overlay(alignment: .top) {
-                if let image { Image(uiImage: image).resizable().aspectRatio(contentMode: .fill) } else { ProgressView().padding(.top, 50) }
+                if let image {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+                } else if failed {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary).padding(.top, 50)
+                } else {
+                    ProgressView().padding(.top, 50)
+                }
             }
             .overlay(alignment: .bottomTrailing) {
                 Text("\(number)").font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.white)
@@ -112,42 +119,58 @@ private struct PageThumbnail: View {
             }
             .clipShape(.rect(cornerRadius: 10, style: .continuous))
             .contentShape(.rect(cornerRadius: 10))
-            .task(id: page) {
-                if let loaded = try? await ImageLoader.shared.image(for: page, headers: headers), !Task.isCancelled { image = loaded }
+            .task(id: page) { await load() }
+    }
+
+    private func load() async {
+        if image != nil { return }
+        failed = false
+        // Once more after a moment: many tiles at a time can be too much for a site.
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(1)) }
+            if Task.isCancelled { return }
+            if let loaded = try? await ImageLoader.shared.thumbnail(for: page, headers: headers) {
+                image = loaded
+                return
             }
-            .onDisappear { image = nil }
+        }
+        if !Task.isCancelled { failed = true }
     }
 }
 
 /// Move and zoom a page until the wanted part fills the frame.
 private struct CoverCropView: View {
-    let page: Page
+    let pages: [Page]
     let headers: [String: String]
     let save: (Data) -> Void
+    @State private var index: Int
     @State private var image: UIImage?
     @State private var failed: String?
     @State private var frame = CropFrame()
+
+    init(pages: [Page], headers: [String: String], start: Int, save: @escaping (Data) -> Void) {
+        self.pages = pages
+        self.headers = headers
+        self.save = save
+        _index = State(initialValue: start)
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let image {
-                CropArea(image: image, frame: frame).ignoresSafeArea(edges: .bottom)
-                VStack {
-                    Spacer()
-                    Text("Drag and pinch until the part you want fills the frame")
-                        .font(.footnote).foregroundStyle(.white).multilineTextAlignment(.center)
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                        .background(.black.opacity(0.6), in: .capsule)
-                        .padding(.bottom, 12)
-                }
-                .allowsHitTesting(false)
+                CropArea(image: image, frame: frame).id(index).ignoresSafeArea(edges: .bottom)
             } else if let failed {
-                Text(failed).foregroundStyle(.white).padding()
+                VStack(spacing: 12) {
+                    Text(failed).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.center)
+                    Button("Try Again") { Task { await load() } }.buttonStyle(.glass)
+                }
+                .padding()
             } else {
                 ProgressView().tint(.white)
             }
         }
+        .overlay(alignment: .bottom) { pageBar }
         .navigationTitle("Choose Cover")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -158,8 +181,38 @@ private struct CoverCropView: View {
                 .disabled(image == nil)
             }
         }
-        .task {
-            do { image = try await ImageLoader.shared.image(for: page, headers: headers) } catch { failed = error.localizedDescription }
+        .task(id: index) { await load() }
+    }
+
+    /// Steps through all pages of the chapter without going back to the grid.
+    private var pageBar: some View {
+        VStack(spacing: 10) {
+            Text("Drag and pinch until the part you want fills the frame")
+                .font(.footnote).foregroundStyle(.white).multilineTextAlignment(.center)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(.black.opacity(0.6), in: .capsule)
+                .allowsHitTesting(false)
+            HStack(spacing: 14) {
+                Button("Previous Page", systemImage: "chevron.left") { index -= 1 }
+                    .disabled(index <= 0)
+                Text("\(index + 1) of \(pages.count)").font(.footnote.monospacedDigit()).foregroundStyle(.white)
+                Button("Next Page", systemImage: "chevron.right") { index += 1 }
+                    .disabled(index >= pages.count - 1)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+        }
+        .padding(.bottom, 12)
+    }
+
+    private func load() async {
+        image = nil
+        failed = nil
+        do {
+            let loaded = try await ImageLoader.shared.image(for: pages[index], headers: headers)
+            if !Task.isCancelled { image = loaded }
+        } catch {
+            if !Task.isCancelled { failed = error.localizedDescription }
         }
     }
 }

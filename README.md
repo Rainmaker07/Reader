@@ -13,6 +13,7 @@ A native iOS manga reader in SwiftUI. Its layout follows Paperback (Library, Bro
 - **Translation** from Korean to English on the page, done on the device with Apple's text recognition and translation.
 - **Library:** tags, renaming, covers kept on the device, refresh with notifications, history and reading progress.
 - **Favorite chapters** with tags, grouped by manga or by tag. Pick a part of a page as the cover, and read them one after the other.
+- **Cover quality** setting, and covers on the whole screen.
 - **Scroll on to the next chapter** by pulling past the end, or use a Next button instead.
 - **Downloads** for offline reading, and backups that can be protected with a password.
 - **App lock** with passcode and Face ID, and an encrypted library.

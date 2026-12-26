@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.11.0]
+
+### Added
+- Settings › Covers › Cover Quality: Data Saver, Standard (as before) or High. High asks sites for a larger cover where the app knows how, and falls back to the normal one.
+- Tap the cover on a title's page to see it on the whole screen, in the best size its site has, and zoom in.
+- Arrows for the previous and next page while choosing a favorite's cover.
+
+### Fixed
+- Choosing a favorite's cover could stop showing pages after the first nine. The page tiles are now made small instead of loading every page at full size, and one that fails says so.
+
 ## [0.10.0]
 
 ### Added

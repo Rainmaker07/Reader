@@ -136,6 +136,52 @@ actor ImageLoader {
         return image
     }
 
+    /// The size of the tiles pages are picked from.
+    private static let tile = CGSize(width: 360, height: 540)
+
+    /// The top of a page as a small tile. Decoding whole pages for that would fill the memory after a few rows:
+    /// a long strip takes around 100 MB.
+    func thumbnail(for page: Page, headers: [String: String] = [:]) async throws -> UIImage {
+        let key = Self.thumbnailKey(page)
+        if let cached = cache.object(forKey: key) { return cached }
+        let small: UIImage
+        switch page {
+        case .pdf, .text:
+            small = try await image(for: page, maxDimension: Self.tile.height)
+        default:
+            let data = try await fetchData(page, headers: headers)
+            small = try await Task.detached(priority: .userInitiated) { try Self.decodeTop(data) }.value
+        }
+        cache.setObject(small, forKey: key, cost: Int(small.size.width * small.size.height * small.scale * small.scale * 4))
+        return small
+    }
+
+    nonisolated func cachedThumbnail(for page: Page) -> UIImage? { cache.object(forKey: Self.thumbnailKey(page)) }
+
+    private static func thumbnailKey(_ page: Page) -> NSString { "tile|\(cacheKey(page))" as NSString }
+
+    /// Fills a tile's width and cuts off what is below it.
+    nonisolated static func decodeTop(_ data: Data) throws -> UIImage {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        var limit = tile.height
+        if let source = CGImageSourceCreateWithData(data as CFData, options),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+           let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+           let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, width > 0, height > 0 {
+            let scale = max(tile.width / width, tile.height / height)
+            // An extremely long strip gets a softer tile instead of a huge picture.
+            limit = min(max(width, height) * min(scale, 1), pageDimension * 4)
+        }
+        let picture = try decodeExactly(data, longestSide: limit)
+        guard let whole = picture.cgImage, CGFloat(whole.height) > CGFloat(whole.width) * 1.5,
+              let top = whole.cropping(to: CGRect(x: 0, y: 0, width: CGFloat(whole.width), height: (CGFloat(whole.width) * 1.5).rounded())) else { return picture }
+        // Drawn again, or the tile would keep the whole strip in memory.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: top.width, height: top.height)
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in UIImage(cgImage: top).draw(in: CGRect(origin: .zero, size: size)) }
+    }
+
     /// The original bytes of a page, before decoding. Used for display and for saving downloads.
     func fetchData(_ page: Page, headers: [String: String] = [:]) async throws -> Data {
         guard Self.isRemote(page) else { return try await fetchDataUncached(page, headers: headers) }
@@ -276,6 +322,15 @@ actor ImageLoader {
 
     /// Downsampling decode via ImageIO keeps memory low for huge scans.
     nonisolated static func decode(_ data: Data, maxDimension: CGFloat) throws -> UIImage {
+        try decodeExactly(data) { decodeLimit(width: $0, height: $1, limit: maxDimension) }
+    }
+
+    nonisolated private static func decodeExactly(_ data: Data, longestSide: CGFloat) throws -> UIImage {
+        try decodeExactly(data) { _, _ in longestSide }
+    }
+
+    /// `limit` gets the picture's width and height and gives the longest side to decode it at.
+    nonisolated private static func decodeExactly(_ data: Data, limit: (CGFloat, CGFloat) -> CGFloat) throws -> UIImage {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, options) else {
             if let image = UIImage(data: data) { return image }
@@ -288,7 +343,7 @@ actor ImageLoader {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: decodeLimit(width: CGFloat(width), height: CGFloat(height), limit: maxDimension),
+            kCGImageSourceThumbnailMaxPixelSize: limit(CGFloat(width), CGFloat(height)),
         ] as CFDictionary
         if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions) {
             return UIImage(cgImage: cg)

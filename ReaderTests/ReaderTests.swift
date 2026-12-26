@@ -1,4 +1,5 @@
 import SwiftData
+import SwiftUI
 import XCTest
 @testable import Reader
 
@@ -590,5 +591,92 @@ final class FavoritesTests: XCTestCase {
         context?.draw(cover, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         XCTAssertGreaterThan(pixel[2], 200)
         XCTAssertLessThan(pixel[0], 60)
+    }
+
+    @MainActor
+    private func picture(_ width: CGFloat, _ height: CGFloat, _ hue: CGFloat = 0) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).jpegData(withCompressionQuality: 0.5) {
+            UIColor(hue: hue, saturation: 1, brightness: 1, alpha: 1).setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+    }
+
+    @MainActor
+    func testTilesOfLongPagesAreSmallAndSharp() throws {
+        let tile = try ImageLoader.decodeTop(picture(800, 9000))
+        XCTAssertEqual(tile.size.width, 360, accuracy: 2)
+        XCTAssertEqual(tile.size.height, 540, accuracy: 3)
+    }
+
+    /// Every page of a chapter can be reached in the cover picker, not just the first rows.
+    @MainActor
+    func testCoverPickerShowsEveryPage() async throws {
+        let pages = (0..<40).map { Page.data(picture(400 + CGFloat($0), 3000, CGFloat($0) / 40)) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: CoverPicker(favorite: favorite("A", 1, tags: []), pages: pages)
+            .environment(SourceManager.shared))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func scrollView(in view: UIView) -> UIScrollView? {
+            if let found = view as? UIScrollView { return found }
+            return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        }
+        for _ in 0..<100 {
+            if let scroll = scrollView(in: window) {
+                let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+                let next = min(scroll.contentOffset.y + 400, end)
+                if next > scroll.contentOffset.y { scroll.setContentOffset(CGPoint(x: 0, y: next), animated: false) }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            if pages.allSatisfy({ ImageLoader.shared.cachedThumbnail(for: $0) != nil }) { return }
+        }
+        let missing = pages.indices.filter { ImageLoader.shared.cachedThumbnail(for: pages[$0]) == nil }
+        XCTFail("Pages never shown: \(missing.map { $0 + 1 })")
+    }
+}
+
+final class CoverAddressTests: XCTestCase {
+    private func variant(_ text: String, _ size: CoverAddress.Size) -> String? {
+        CoverAddress.variant(of: URL(string: text)!, size)?.absoluteString
+    }
+
+    func testKnownSites() {
+        let base = "https://uploads.mangadex.org/covers/a-1/b-2.png"
+        XCTAssertEqual(variant(base + ".256.jpg", .large), base + ".512.jpg")
+        XCTAssertEqual(variant(base + ".512.jpg", .original), base)
+        XCTAssertEqual(variant(base + ".512.jpg", .small), base + ".256.jpg")
+        XCTAssertEqual(variant(base, .small), base + ".256.jpg")
+        // The original isn't traded for a smaller one.
+        XCTAssertNil(variant(base, .large))
+        XCTAssertNil(variant(base + ".512.jpg", .large))
+        XCTAssertEqual(variant("https://example.com/wp-content/uploads/2024/01/a%20b-193x278.jpg", .large),
+                       "https://example.com/wp-content/uploads/2024/01/a%20b.jpg")
+        XCTAssertEqual(variant("https://i0.wp.com/example.com/a.jpg?ssl=1&resize=193,278", .large), "https://i0.wp.com/example.com/a.jpg?ssl=1")
+        XCTAssertEqual(variant("https://cdn.myanimelist.net/images/manga/1/123.jpg", .large), "https://cdn.myanimelist.net/images/manga/1/123l.jpg")
+    }
+
+    func testUnknownSitesAreLeftAlone() {
+        XCTAssertNil(variant("https://example.com/covers/a-193x278.jpg", .large))
+        XCTAssertNil(variant("https://example.com/covers/a.jpg", .small))
+        XCTAssertNil(CoverAddress.variant(of: URL(fileURLWithPath: "/covers/a/b.jpg"), .original))
+    }
+
+    @MainActor
+    func testFallsBackToTheGivenAddress() async throws {
+        let url = URL(string: "https://uploads.mangadex.org/covers/x/missing.jpg.256.jpg")!
+        var asked: [URL] = []
+        for _ in 0..<2 {
+            let got = try await CoverAddress.load(url, preferring: .large) { address in
+                asked.append(address)
+                if address != url { throw SourceError("404") }
+                return address
+            }
+            XCTAssertEqual(got, url)
+        }
+        // Tried once, then remembered as missing.
+        XCTAssertEqual(asked.count, 3)
     }
 }

@@ -135,6 +135,15 @@ final class LocalSource: MangaSource, @unchecked Sendable {
         return chapters.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
+    /// Covers made before this were smaller. They are made again once, in the same place.
+    private static let largeCoversSince: Date = {
+        let key = "local.largeCoversSince"
+        if let date = UserDefaults.standard.object(forKey: key) as? Date { return date }
+        let now = Date.now
+        UserDefaults.standard.set(now, forKey: key)
+        return now
+    }()
+
     /// Cover = first page of the first chapter, cached as a JPEG thumbnail.
     private func cover(for url: URL) -> URL? {
         let safe = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
@@ -143,10 +152,10 @@ final class LocalSource: MangaSource, @unchecked Sendable {
         func changed(_ file: URL) -> Date? {
             (try? fm.attributesOfItem(atPath: file.path(percentEncoded: false)))?[.modificationDate] as? Date
         }
-        if let made = changed(target), made >= changed(url) ?? .distantPast { return target }
+        if let made = changed(target), made >= max(changed(url) ?? .distantPast, Self.largeCoversSince) { return target }
         let first = isDirectory(url) ? chapterURLs(in: url).first : url
         guard let first, let page = try? Self.pages(at: first).first,
-              let image = try? ImageLoader.decodeLocal(page, maxDimension: 600),
+              let image = try? ImageLoader.decodeLocal(page, maxDimension: CoverQuality.high.dimension),
               let jpeg = image.jpegData(compressionQuality: 0.8) else { return nil }
         try? jpeg.write(to: target, options: .atomic)
         return target
