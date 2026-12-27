@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.2]
+
+### Fixed
+- History also leaves out restricted titles when the setting that hides them is on.
+
 ## [0.12.1]
 
 ### Changed

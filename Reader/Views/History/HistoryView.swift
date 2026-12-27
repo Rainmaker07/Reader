@@ -6,12 +6,23 @@ struct HistoryView: View {
     @Query(sort: \ChapterProgress.updatedAt, order: .reverse) private var allRecords: [ChapterProgress]
     @State private var clearing = false
     @AppStorage(PrivateReading.key) private var privately = false
+    @AppStorage(ContentAccess.hideInLibraryKey) private var hideAdult = false
     /// The key and name of the title to remove, not a record: that is gone before the question has closed.
     @State private var removing: (key: String, title: String)?
     private let access = ContentAccess.shared
 
-    /// Adult titles are left out when the app was opened with the restricted passcode.
-    private var records: [ChapterProgress] { access.restricted ? allRecords.filter { access.allows($0) } : allRecords }
+    /// Adult titles are left out when the app was opened with the restricted passcode, or the setting hides them.
+    private var records: [ChapterProgress] {
+        guard access.restricted || hideAdult else { return allRecords }
+        // Asked once a title: each answer reads the title's saved details.
+        var known: [String: Bool] = [:]
+        return allRecords.filter { record in
+            if let answer = known[record.mangaKey] { return answer }
+            let answer = access.lists(record, hideAdult: hideAdult)
+            known[record.mangaKey] = answer
+            return answer
+        }
+    }
 
     /// Latest record per title, grouped by day.
     private func grouped(_ records: [ChapterProgress]) -> [(day: Date, items: [ChapterProgress])] {

@@ -183,6 +183,15 @@ final class ContentAccessTests: XCTestCase {
         XCTAssertFalse(AdultTags.contains(in: ["Action", "Romance", "Ecchi"]))
         XCTAssertFalse(AdultTags.contains(in: []))
     }
+
+    @MainActor
+    func testHidingSettingAlsoCoversHistory() {
+        var manga = Manga(sourceId: "s", id: "m", title: "T")
+        manga.tags = ["18+"]
+        let record = ChapterProgress(manga: manga, chapter: Chapter(id: "1"))
+        XCTAssertFalse(ContentAccess.shared.lists(record, hideAdult: true))
+        XCTAssertTrue(ContentAccess.shared.lists(record, hideAdult: false))
+    }
 }
 
 final class VaultCryptoTests: XCTestCase {
