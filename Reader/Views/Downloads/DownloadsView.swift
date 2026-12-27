@@ -4,6 +4,7 @@ import SwiftUI
 struct DownloadsView: View {
     private let downloads = DownloadManager.shared
     @AppStorage("downloads.deleteAfterRead") private var deleteAfterRead = false
+    @AppStorage(ContentAccess.hideInLibraryKey) private var hideAdult = false
     @State private var confirmDeleteAll = false
 
     private struct MangaGroup: Identifiable {
@@ -15,7 +16,7 @@ struct DownloadsView: View {
     private let access = ContentAccess.shared
 
     private var groups: [MangaGroup] {
-        Dictionary(grouping: downloads.records.values.filter { access.allows($0) }, by: \.mangaKey)
+        Dictionary(grouping: downloads.records.values.filter { access.lists($0, hideAdult: hideAdult) }, by: \.mangaKey)
             .map { key, records in
                 MangaGroup(id: key, title: records.first?.mangaTitle ?? key,
                       records: records.sorted { ($0.chapterNumber ?? 0, $0.completedAt) > ($1.chapterNumber ?? 0, $1.completedAt) })
@@ -23,9 +24,9 @@ struct DownloadsView: View {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    private var activeIds: [String] { downloads.activeIds.filter { downloads.isVisible($0) } }
+    private var activeIds: [String] { downloads.activeIds.filter { downloads.isVisible($0, hideAdult: hideAdult) } }
 
-    private var failedIds: [String] { downloads.errors.keys.filter { downloads.isVisible($0) }.sorted() }
+    private var failedIds: [String] { downloads.errors.keys.filter { downloads.isVisible($0, hideAdult: hideAdult) }.sorted() }
 
     var body: some View {
         let groups = groups, activeIds = activeIds, failedIds = failedIds
@@ -121,7 +122,8 @@ struct DownloadsView: View {
             Section {
                 Toggle("Delete After Reading", isOn: $deleteAfterRead)
                 if !access.restricted {
-                    LabeledContent("Storage Used", value: ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))
+                    LabeledContent("Storage Used", value: ByteCountFormatter.string(
+                        fromByteCount: hideAdult ? groups.flatMap(\.records).reduce(0) { $0 + $1.bytes } : downloads.totalBytes, countStyle: .file))
                 }
                 // "Delete All" would also remove downloads this profile can't see.
                 if !access.restricted, !downloads.records.isEmpty {
@@ -142,7 +144,10 @@ struct DownloadsView: View {
             }
         }
         .confirmationDialog("Delete every downloaded chapter?", isPresented: $confirmDeleteAll, titleVisibility: .visible) {
-            Button("Delete All", role: .destructive) { downloads.deleteAll() }
+            Button("Delete All", role: .destructive) {
+                // Titles the setting hides are kept.
+                if hideAdult { groups.forEach { downloads.delete(mangaKey: $0.id) } } else { downloads.deleteAll() }
+            }
         }
     }
 }

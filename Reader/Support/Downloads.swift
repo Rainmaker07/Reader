@@ -233,9 +233,9 @@ final class DownloadManager {
     // MARK: Queries
 
     /// Whether the title of a chapter that is waiting, downloading or failed may be shown.
-    func isVisible(_ id: String) -> Bool {
+    func isVisible(_ id: String, hideAdult: Bool) -> Bool {
         guard let job = failed[id] ?? queue.first(where: { $0.id == id }) ?? current else { return false }
-        return ContentAccess.shared.allows(job.manga)
+        return ContentAccess.shared.lists(job.manga, hideAdult: hideAdult)
     }
 
     /// Waiting for Wi-Fi, by the setting for automatic downloads.

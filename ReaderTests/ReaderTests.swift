@@ -191,6 +191,9 @@ final class ContentAccessTests: XCTestCase {
         let record = ChapterProgress(manga: manga, chapter: Chapter(id: "1"))
         XCTAssertFalse(ContentAccess.shared.lists(record, hideAdult: true))
         XCTAssertTrue(ContentAccess.shared.lists(record, hideAdult: false))
+        // The downloads screen goes by the same rule.
+        XCTAssertFalse(ContentAccess.shared.lists(manga, hideAdult: true))
+        XCTAssertTrue(ContentAccess.shared.lists(manga, hideAdult: false))
     }
 }
 

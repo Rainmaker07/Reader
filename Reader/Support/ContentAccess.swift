@@ -56,7 +56,7 @@ final class ContentAccess {
         return !isAdult(sourceId: entry.sourceId, manga: entry.manga)
     }
 
-    /// The setting that keeps adult titles off the library, favorites and history screens even when everything is unlocked.
+    /// The setting that keeps adult titles off the library, favorites, history and downloads screens even when everything is unlocked.
     static let hideInLibraryKey = "library.hideAdult"
 
     /// Whether the library screen lists this title.
@@ -73,6 +73,17 @@ final class ContentAccess {
 
     /// Whether the history screen lists this record.
     func lists(_ record: ChapterProgress, hideAdult: Bool) -> Bool {
+        guard restricted || hideAdult else { return true }
+        return !isAdult(sourceId: record.sourceId, manga: record.manga)
+    }
+
+    /// Whether the downloads screen lists this title, downloaded or waiting.
+    func lists(_ manga: Manga, hideAdult: Bool) -> Bool {
+        guard restricted || hideAdult else { return true }
+        return !isAdult(sourceId: manga.sourceId, manga: manga)
+    }
+
+    func lists(_ record: DownloadManager.Record, hideAdult: Bool) -> Bool {
         guard restricted || hideAdult else { return true }
         return !isAdult(sourceId: record.sourceId, manga: record.manga)
     }

@@ -163,9 +163,11 @@ private struct PrivacySettings: View {
             if !access.restricted {
                 Section {
                     Toggle("Show 18+ Extensions", isOn: $showAdult)
-                    Toggle("Hide 18+ Titles in Library, Favorites & History", isOn: $hideAdultInLibrary)
+                    Toggle("Hide 18+ Titles", isOn: $hideAdultInLibrary)
                 } header: {
                     Text("Content")
+                } footer: {
+                    Text("Hiding leaves them out of Library, Favorites, History and Downloads. Nothing is deleted.")
                 }
             }
             Section {
