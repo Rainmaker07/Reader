@@ -379,40 +379,47 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Continue Reading").font(.headline).padding(.horizontal)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 12) {
+                    LazyHStack(spacing: 10) {
                         ForEach(items) { item in
                             Button { resume(item.entry) } label: { continueCard(item) }
                                 .buttonStyle(.plain)
                                 .contextMenu {
                                     NavigationLink(value: item.entry.manga) { Label("Open Title", systemImage: "book") }
                                 }
+                                // Two cards fill the screen exactly.
+                                .containerRelativeFrame(.horizontal, count: 2, spacing: 10)
                         }
                     }
-                    .padding(.horizontal)
+                    .scrollTargetLayout()
                 }
+                .contentMargins(.horizontal, 16, for: .scrollContent)
+                // A swipe comes to rest on whole cards.
+                .scrollTargetBehavior(.viewAligned)
             }
             .padding(.top, 4)
         }
     }
 
     private func continueCard(_ item: Resume) -> some View {
-        HStack(spacing: 10) {
+        // The number alone where there is one: a chapter's name rarely fits in half a screen.
+        let chapter = item.record.chapter?.number.map { "Ch. \($0.cleanNumber)" } ?? item.record.chapterTitle
+        return HStack(spacing: 8) {
             CoverCard(title: "", coverURL: item.entry.coverURLString.flatMap(URL.init(string:)), sourceId: item.entry.sourceId,
                       saved: item.entry.manga)
-                .frame(width: 46)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.entry.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(item.record.completed ? "Next after \(item.record.chapterTitle)" : item.record.chapterTitle)
-                    .font(.caption)
+                .frame(width: 38)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.entry.displayTitle).font(.footnote.weight(.semibold)).lineLimit(2, reservesSpace: true)
+                Text(item.record.completed ? "Next after \(chapter)" : chapter)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if !item.record.completed, item.record.pageCount > 0 {
                     ProgressView(value: Double(item.record.page + 1), total: Double(item.record.pageCount))
                 }
             }
-            .frame(width: 150, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(8)
+        .padding(7)
         .background(.fill.tertiary, in: .rect(cornerRadius: 16))
         .contentShape(.rect)
     }

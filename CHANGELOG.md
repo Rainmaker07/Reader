@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.1]
+
+### Changed
+- Continue Reading cards are smaller, so two fit side by side.
+
 ## [0.12.0]
 
 ### Added
