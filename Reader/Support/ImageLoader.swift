@@ -15,8 +15,8 @@ actor ImageLoader {
         return c
     }()
     private var archives: [URL: (changed: Date?, archive: ZipArchive)] = [:]
-    private var inFlight: [String: Task<UIImage, Error>] = [:]
-    private var inFlightData: [String: Task<Data, Error>] = [:]
+    private let decoding = Flights<UIImage>()
+    private let downloading = Flights<Data>()
     private var archiveDownloads: [URL: Task<URL, Error>] = [:]
     private var prefetchTask: Task<Void, Never>?
     private var warmTask: Task<Void, Never>?
@@ -59,7 +59,7 @@ actor ImageLoader {
         let whole = try await image(for: page, headers: headers)
         if let cached = cache.object(forKey: key) { return cached }
         let image = await Task.detached(priority: .userInitiated) { BorderCrop.cropped(whole) }.value
-        cache.setObject(image, forKey: key, cost: Int(whole.size.width * whole.size.height * whole.scale * whole.scale * 4))
+        cache.setObject(image, forKey: key, cost: Self.cost(of: whole))
         // Both share their pixels, which would otherwise be counted twice.
         cache.removeObject(forKey: Self.imageKey(page, Self.pageDimension) as NSString)
         return image
@@ -84,21 +84,31 @@ actor ImageLoader {
         guard list.enumerated().contains(where: { $0 < decode || Self.isRemote($1) }) else { return }
         prefetchTask = Task(priority: .utility) {
             await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    var decoded = 0
+                    for page in list.prefix(decode) {
+                        // A few long webtoon strips would push each other out of the cache.
+                        if Task.isCancelled || decoded >= Self.decodeAheadBytes { return }
+                        let image = cropped ? try? await self.croppedImage(for: page, headers: headers)
+                            : try? await self.image(for: page, headers: headers)
+                        if let image { decoded += Self.cost(of: image) }
+                    }
+                }
                 var running = 0
-                for (index, page) in list.enumerated() where index < decode || Self.isRemote(page) {
+                for page in list where Self.isRemote(page) {
                     if Task.isCancelled { break }
                     if running >= concurrency { await group.next(); running -= 1 }
-                    group.addTask {
-                        if index < decode, cropped { _ = try? await self.croppedImage(for: page, headers: headers) }
-                        else if index < decode { _ = try? await self.image(for: page, headers: headers) }
-                        else { _ = try? await self.fetchData(page, headers: headers) }
-                    }
+                    group.addTask { _ = try? await self.fetchData(page, headers: headers) }
                     running += 1
                 }
                 await group.waitForAll()
             }
         }
     }
+
+    private static let decodeAheadBytes = 80 << 20
+
+    private static func cost(of image: UIImage) -> Int { Int(image.size.width * image.size.height * image.scale * image.scale * 4) }
 
     /// Downloads the first pages of the next chapter ahead of time (bytes only, no decoding).
     func warm(_ pages: [Page], headers: [String: String]) {
@@ -124,32 +134,31 @@ actor ImageLoader {
     func image(for page: Page, headers: [String: String] = [:], maxDimension: CGFloat = ImageLoader.pageDimension) async throws -> UIImage {
         let key = Self.imageKey(page, maxDimension) as NSString
         if let cached = cache.object(forKey: key) { return cached }
-        if let running = inFlight[key as String] { return try await running.value }
-
-        let task = Task<UIImage, Error> {
-            switch page {
-            case .remote, .sourceImage, .remoteArchiveEntry:
-                let data = try await self.fetchData(page, headers: headers)
-                return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
-            case .archiveEntry(let archiveURL, let path):
-                let archive = try self.archive(at: archiveURL)
-                guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
-                // Unpacking happens off the actor, so one big page doesn't hold up every other image.
-                return try await Task.detached(priority: .userInitiated) {
-                    try Self.decode(try archive.extract(entry), maxDimension: maxDimension)
-                }.value
-            default:
-                return try await Task.detached(priority: .userInitiated) { try Self.decodeLocal(page, maxDimension: maxDimension) }.value
-            }
+        let image = try await decoding.value(for: key as String) {
+            try await self.load(page, headers: headers, maxDimension: maxDimension)
         }
-        inFlight[key as String] = task
-        defer { inFlight[key as String] = nil }
-        let image = try await task.value
         if image.size.width > 0, image.size.height > 0 {
             Self.ratios.setObject(NSNumber(value: Double(image.size.width / image.size.height)), forKey: Self.cacheKey(page) as NSString)
         }
-        cache.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4))
+        cache.setObject(image, forKey: key, cost: Self.cost(of: image))
         return image
+    }
+
+    private func load(_ page: Page, headers: [String: String], maxDimension: CGFloat) async throws -> UIImage {
+        switch page {
+        case .remote, .sourceImage, .remoteArchiveEntry:
+            let data = try await fetchData(page, headers: headers)
+            return try await Task.detached(priority: .userInitiated) { try Self.decode(data, maxDimension: maxDimension) }.value
+        case .archiveEntry(let archiveURL, let path):
+            let archive = try self.archive(at: archiveURL)
+            guard let entry = archive.entry(named: path) else { throw SourceError("Missing page") }
+            // Unpacking happens off the actor, so one big page doesn't hold up every other image.
+            return try await Task.detached(priority: .userInitiated) {
+                try Self.decode(try archive.extract(entry), maxDimension: maxDimension)
+            }.value
+        default:
+            return try await Task.detached(priority: .userInitiated) { try Self.decodeLocal(page, maxDimension: maxDimension) }.value
+        }
     }
 
     /// The size of the tiles a favorite's cover is picked from.
@@ -161,18 +170,18 @@ actor ImageLoader {
         let key = Self.stripKey(page)
         if let cached = cache.object(forKey: key) { return cached }
         // All tiles of a page ask at the same time.
-        if let running = inFlight[key as String] { return try await running.value }
-        let task = Task<UIImage, Error> {
-            switch page {
-            case .pdf, .text: return try await self.image(for: page, maxDimension: Self.tile.height)
-            default: return try await StripDecoder.shared.decode(try await self.fetchData(page, headers: headers))
-            }
+        let strip = try await decoding.value(for: key as String) {
+            try await self.loadStrip(page, headers: headers)
         }
-        inFlight[key as String] = task
-        defer { inFlight[key as String] = nil }
-        let strip = try await task.value
-        cache.setObject(strip, forKey: key, cost: Int(strip.size.width * strip.size.height * strip.scale * strip.scale * 4))
+        cache.setObject(strip, forKey: key, cost: Self.cost(of: strip))
         return strip
+    }
+
+    private func loadStrip(_ page: Page, headers: [String: String]) async throws -> UIImage {
+        switch page {
+        case .pdf, .text: return try await image(for: page, maxDimension: Self.tile.height)
+        default: return try await StripDecoder.shared.decode(try await fetchData(page, headers: headers))
+        }
     }
 
     nonisolated func cachedStrip(for page: Page) -> UIImage? { cache.object(forKey: Self.stripKey(page)) }
@@ -199,11 +208,7 @@ actor ImageLoader {
         guard Self.isRemote(page) else { return try await fetchDataUncached(page, headers: headers) }
         let key = Self.cacheKey(page)
         if let hit = Self.dataCache.object(forKey: key as NSString) { return hit as Data }
-        if let running = inFlightData[key] { return try await running.value }
-        let task = Task<Data, Error> { try await self.fetchDataUncached(page, headers: headers) }
-        inFlightData[key] = task
-        defer { inFlightData[key] = nil }
-        let data = try await task.value
+        let data = try await downloading.value(for: key) { try await self.fetchDataUncached(page, headers: headers) }
         Self.dataCache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
         return data
     }
@@ -251,7 +256,7 @@ actor ImageLoader {
 
     /// The local copy of a remote ZIP. Pages asked for at the same time share one download.
     private func downloadedArchive(_ url: URL) async throws -> URL {
-        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        let name = Data(url.absoluteString.utf8).shortHash(16)
         let local = Self.archiveFolder.appending(path: "\(name).zip")
         if FileManager.default.fileExists(atPath: local.path(percentEncoded: false)) { return local }
         if let running = archiveDownloads[url] { return try await running.value }
@@ -407,6 +412,41 @@ actor ImageLoader {
         for name in (try? FileManager.default.contentsOfDirectory(atPath: caches.path(percentEncoded: false))) ?? []
         where name.hasPrefix("archive-") && name.hasSuffix(".zip") {
             try? FileManager.default.removeItem(at: caches.appending(path: name))
+        }
+    }
+}
+
+/// Work that several callers can wait for at once. It is cancelled when the last of them stops waiting.
+private actor Flights<Value: Sendable> {
+    private var running: [String: (task: Task<Value, Error>, waiters: Int, id: Int)] = [:]
+    private var last = 0
+
+    func value(for key: String, start: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        if running[key] != nil {
+            running[key]?.waiters += 1
+        } else {
+            last += 1
+            running[key] = (Task { try await start() }, 1, last)
+        }
+        let (task, _, id) = running[key]!
+        defer { if running[key]?.id == id { running[key] = nil } }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            Task {
+                // A moment for a newer request to want the same: turning a page restarts the one that fetches ahead.
+                try? await Task.sleep(for: .milliseconds(400))
+                await self.leave(key, id)
+            }
+        }
+    }
+
+    private func leave(_ key: String, _ id: Int) {
+        guard running[key]?.id == id else { return }
+        running[key]?.waiters -= 1
+        if let left = running[key], left.waiters <= 0 {
+            left.task.cancel()
+            running[key] = nil
         }
     }
 }

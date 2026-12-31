@@ -31,7 +31,7 @@ actor SearchCache {
     }
 
     private func file(_ key: String) -> URL {
-        let hash = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        let hash = Data(key.utf8).shortHash(16)
         return root.appending(path: "\(hash).json")
     }
 

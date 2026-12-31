@@ -132,10 +132,22 @@ final class PaperbackSource: MangaSource, @unchecked Sendable {
                     date: c.date.map { Date(timeIntervalSince1970: $0 / 1000) }, scanlator: c.group?.nilIfEmpty,
                     language: c.lang?.nilIfEmpty)
         }
-        // Paperback sources may return any order; show newest first when every chapter is numbered.
-        guard mapped.allSatisfy({ $0.number != nil }) else { return mapped }
-        return mapped.enumerated().sorted { a, b in
+        return Self.newestFirst(mapped)
+    }
+
+    /// Paperback sources may return any order; show newest first when every chapter is numbered. Where numbering
+    /// starts again in each volume, the volume comes first.
+    nonisolated static func newestFirst(_ list: [Chapter]) -> [Chapter] {
+        guard list.allSatisfy({ $0.number != nil }) else { return list }
+        // One group giving the same number in two volumes, more than once: numbering starts again.
+        var volumes: [String: Set<Double>] = [:]
+        for chapter in list {
+            if let volume = chapter.volume, volume > 0 { volumes["\(chapter.group)|\(chapter.number ?? 0)", default: []].insert(volume) }
+        }
+        let restarts = volumes.values.filter { $0.count > 1 }.count > 1 && list.allSatisfy { ($0.volume ?? 0) > 0 }
+        return list.enumerated().sorted { a, b in
             let l = (a.element.number ?? 0, a.element.volume ?? 0), r = (b.element.number ?? 0, b.element.volume ?? 0)
+            if restarts, l.1 != r.1 { return l.1 > r.1 }
             return l != r ? l > r : a.offset < b.offset
         }.map(\.element)
     }

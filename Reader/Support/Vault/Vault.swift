@@ -305,7 +305,7 @@ final class Vault {
         }
         guard Self.changes.lower() || savingInBackground else { return nil }
         let manager = SourceManager.shared
-        let adultSources = Set((manager.installed.map(\.info) + manager.sources.map(\.info)).filter(\.isNSFW).map(\.id))
+        let adultSources = Set((manager.installed.map(\.info) + manager.sources.map(\.info)).filter(\.isNSFW).map(\.id)).union(KnownAdultSources.ids)
         return SaveJob(container: container, mainKey: mainKey, adultKey: adultLoaded ? VaultKeys.shared.key(adult: true) : nil,
                        sticky: sticky, adultSources: adultSources, turn: Self.writer.turn)
     }
@@ -340,6 +340,13 @@ final class Vault {
             Self.changes.raise()
             notice = "The library couldn't be saved: \(error.localizedDescription)"
         }
+    }
+
+    /// For when the app is only just being left and is still on screen: saves without stalling the animation.
+    /// Going to the background saves again with `flushNow`, which finishes before the app can be paused.
+    func flushSoon() {
+        pending?.cancel()
+        Task { await flushInBackground() }
     }
 
     /// The same save without holding up the interface, used while reading.
@@ -393,7 +400,7 @@ final class Vault {
 
     func refreshAdultSources() {
         let ids = SourceManager.shared.installed.map(\.info).filter(\.isNSFW).map(\.id)
-        VaultKeys.shared.setAdultSources(Set(ids))
+        VaultKeys.shared.setAdultSources(Set(ids).union(KnownAdultSources.ids))
         // Which file a title belongs in can depend on this.
         if active { Self.changes.raise() }
     }

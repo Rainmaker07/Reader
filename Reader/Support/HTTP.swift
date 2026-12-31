@@ -139,6 +139,8 @@ enum HTTP {
         guard let host = request.url?.host()?.lowercased() else { return try await perform(request) }
         let counted = await RateLimiter.shared.acquire(host, minInterval: minInterval, image: image)
         do {
+            // It may have been given up while waiting for its turn.
+            try Task.checkCancellation()
             let response = try await perform(request)
             if counted { await RateLimiter.shared.release(host, image: image) }
             return response

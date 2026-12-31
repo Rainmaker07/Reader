@@ -197,6 +197,20 @@ final class ContentAccessTests: XCTestCase {
     }
 }
 
+final class KnownAdultSourceTests: XCTestCase {
+    @MainActor
+    func testRemovedAdultSourceStaysAdult() {
+        var info = SourceInfo(id: "test.removed.source", name: "N", version: "1", kind: .paperback)
+        info.isNSFW = true
+        KnownAdultSources.note(info)
+        XCTAssertTrue(ContentAccess.shared.isAdultSource(info.id))
+        XCTAssertFalse(ContentAccess.shared.lists(Manga(sourceId: info.id, id: "m", title: "T"), hideAdult: true))
+        info.isNSFW = false
+        KnownAdultSources.note(info)
+        XCTAssertFalse(ContentAccess.shared.isAdultSource(info.id))
+    }
+}
+
 final class VaultCryptoTests: XCTestCase {
     func testSealRoundTripAndWrongKey() throws {
         let key = VaultCrypto.newKey()
@@ -773,6 +787,52 @@ final class FeatureTests: XCTestCase {
         XCTAssertEqual(list.toContinue(from: [second])?.page, 4)
         second.completed = true
         XCTAssertEqual(list.toContinue(from: [second])?.chapter.id, "3")
+    }
+
+    func testAnotherGroupsCopyIsTheSameChapter() {
+        // Newest first: chapter 2 by two groups, chapter 1 by two groups.
+        let list = [chapter("2x", 2, group: "X"), chapter("2y", 2, group: "Y"), chapter("1y", 1, group: "Y"), chapter("1x", 1, group: "X")]
+        XCTAssertEqual(list.unread([]).count, 2)
+        XCTAssertEqual(list.unread(["1y"]).count, 1)
+        XCTAssertEqual(list.neighbour(of: 3, step: -1)?.id, "2x")
+        XCTAssertEqual(list.neighbour(of: 2, step: -1)?.id, "2y")
+        XCTAssertEqual(list.neighbour(of: 0, step: 1)?.id, "1x")
+        XCTAssertNil(list.neighbour(of: 1, step: -1))
+        let manga = Manga(sourceId: "s", id: "m", title: "T")
+        let first = ChapterProgress(manga: manga, chapter: list[2])
+        first.completed = true
+        XCTAssertEqual(list.toContinue(from: [first])?.chapter.id, "2y")
+        // Two parts from one group are two chapters, and volumes keep equal numbers apart.
+        XCTAssertEqual([chapter("b", 1, group: "X"), chapter("a", 1, group: "X")].unread(["a"]).map(\.id), ["b"])
+        XCTAssertEqual([chapter("v2", 1, volume: 2, group: "X"), chapter("v1", 1, volume: 1, group: "Y")].unread([]).count, 2)
+    }
+
+    func testRestartingNumbersSortByVolume() {
+        let restarting = [chapter("1-1", 1, volume: 1), chapter("2-1", 1, volume: 2), chapter("1-2", 2, volume: 1), chapter("2-2", 2, volume: 2)]
+        XCTAssertEqual(PaperbackSource.newestFirst(restarting).map(\.id), ["2-2", "2-1", "1-2", "1-1"])
+        // A newest chapter without a volume stays on top.
+        let running = [chapter("1", 1, volume: 1), chapter("3", 3), chapter("2", 2, volume: 1)]
+        XCTAssertEqual(PaperbackSource.newestFirst(running).map(\.id), ["3", "2", "1"])
+    }
+
+    func testAdultBundlesAreRecognised() {
+        XCTAssertTrue(SourceManager.declaresAdult("info = {contentRating: ContentRating.ADULT}"))
+        XCTAssertTrue(SourceManager.declaresAdult(#"{"contentRating":"ADULT"}"#))
+        XCTAssertFalse(SourceManager.declaresAdult("contentRating: ContentRating.EVERYONE"))
+        XCTAssertFalse(SourceManager.declaresAdult(#"if (m.contentRating === "ADULT") hide()"#))
+    }
+
+    @MainActor
+    func testMarkedChaptersAreNotHistory() throws {
+        let context = ModelContext(try ContainerHost.make(inMemory: true))
+        let manga = Manga(sourceId: "marked", id: "m", title: "T")
+        let entry = LibraryEntry(manga: manga)
+        context.insert(entry)
+        ChapterCache.save([chapter("2", 2), chapter("1", 1)], for: manga.key)
+        XCTAssertTrue(LibraryUpdater.markAll(entry, read: true, context: context))
+        let records = try context.fetch(FetchDescriptor<ChapterProgress>())
+        XCTAssertEqual(records.count, 2)
+        XCTAssertTrue(records.allSatisfy { $0.updatedAt == .distantPast && $0.completed })
     }
 
     func testHiddenGroupsAreLeftOut() {

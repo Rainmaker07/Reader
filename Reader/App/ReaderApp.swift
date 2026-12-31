@@ -22,7 +22,8 @@ struct ReaderApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { BackgroundRefresh.schedule() }
-            if phase != .active { Vault.shared.flushNow() }
+            if phase == .inactive { Vault.shared.flushSoon() }
+            if phase == .background { Vault.shared.flushNow() }
             AppLock.shared.phaseChanged(phase)
         }
     }

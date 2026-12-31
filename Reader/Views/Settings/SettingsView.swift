@@ -239,6 +239,7 @@ private struct BackupSettings: View {
     @State private var backupPassword = ""
     @State private var pendingRestore: Data?
     @State private var restorePassword = ""
+    @State private var restoring = false
 
     var body: some View {
         Form {
@@ -248,6 +249,13 @@ private struct BackupSettings: View {
                     askingBackupPassword = true
                 }
                 Button("Restore from Backup…", systemImage: "square.and.arrow.down") { importingBackup = true }
+                    .disabled(restoring)
+                if restoring {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text("Restoring…").foregroundStyle(.secondary)
+                    }
+                }
                 if let backupMessage { Text(backupMessage).font(.footnote).foregroundStyle(.secondary) }
             } footer: {
                 Text("A backup holds your library, tags, favorite chapters, reading progress, statistics, settings and the repositories and extensions you installed. Downloaded chapters, App Lock and extension logins are not included. Add a password to encrypt the file; you'll need it to restore, and it can't be recovered.")
@@ -304,7 +312,10 @@ private struct BackupSettings: View {
     }
 
     private func restore(_ data: Data, password: String) {
+        restoring = true
+        backupMessage = nil
         Task {
+            defer { restoring = false }
             do {
                 let r = try await BackupManager.restore(data, context: context, manager: manager, password: password)
                 var text = "Restored \(r.entries) titles, \(r.favorites) favorite chapters, \(r.progress) progress records and \(r.categories) tags."

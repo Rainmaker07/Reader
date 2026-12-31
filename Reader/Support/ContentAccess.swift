@@ -35,7 +35,7 @@ final class ContentAccess {
     func isAdultSource(_ id: String) -> Bool {
         let manager = SourceManager.shared
         if let source = manager.source(id: id) { return source.info.isNSFW }
-        return manager.installed.first { $0.info.id == id }?.info.isNSFW ?? false
+        return manager.installed.first { $0.info.id == id }?.info.isNSFW ?? KnownAdultSources.contains(id)
     }
 
     func isAdult(sourceId: String, manga: Manga?) -> Bool {
@@ -46,57 +46,68 @@ final class ContentAccess {
 
     // MARK: Filters (always allow when not restricted)
 
-    func allows(_ manga: Manga) -> Bool { !restricted || !isAdult(sourceId: manga.sourceId, manga: manga) }
+    func allows(_ item: some AdultJudged) -> Bool { !restricted || !isAdult(sourceId: item.judgedSourceId, manga: item.judgedManga) }
 
     func allows(sourceId: String) -> Bool { !restricted || !isAdultSource(sourceId) }
-
-    func allows(_ entry: LibraryEntry) -> Bool {
-        guard restricted else { return true }
-        if isAdultSource(entry.sourceId) { return false }
-        return !isAdult(sourceId: entry.sourceId, manga: entry.manga)
-    }
 
     /// The setting that keeps adult titles off the library, favorites, history and downloads screens even when everything is unlocked.
     static let hideInLibraryKey = "library.hideAdult"
 
-    /// Whether the library screen lists this title.
-    func lists(_ entry: LibraryEntry, hideAdult: Bool) -> Bool {
+    /// Whether the library, favorites, history and downloads screens list this.
+    func lists(_ item: some AdultJudged, hideAdult: Bool) -> Bool {
         guard restricted || hideAdult else { return true }
-        return !isAdult(sourceId: entry.sourceId, manga: entry.manga)
-    }
-
-    /// Whether the favorites screen lists this chapter.
-    func lists(_ favorite: FavoriteChapter, hideAdult: Bool) -> Bool {
-        guard restricted || hideAdult else { return true }
-        return !isAdult(sourceId: favorite.sourceId, manga: favorite.manga)
-    }
-
-    /// Whether the history screen lists this record.
-    func lists(_ record: ChapterProgress, hideAdult: Bool) -> Bool {
-        guard restricted || hideAdult else { return true }
-        return !isAdult(sourceId: record.sourceId, manga: record.manga)
-    }
-
-    /// Whether the downloads screen lists this title, downloaded or waiting.
-    func lists(_ manga: Manga, hideAdult: Bool) -> Bool {
-        guard restricted || hideAdult else { return true }
-        return !isAdult(sourceId: manga.sourceId, manga: manga)
-    }
-
-    func lists(_ record: DownloadManager.Record, hideAdult: Bool) -> Bool {
-        guard restricted || hideAdult else { return true }
-        return !isAdult(sourceId: record.sourceId, manga: record.manga)
-    }
-
-    func allows(_ record: ChapterProgress) -> Bool {
-        guard restricted else { return true }
-        return !isAdult(sourceId: record.sourceId, manga: record.manga)
-    }
-
-    func allows(_ record: DownloadManager.Record) -> Bool {
-        guard restricted else { return true }
-        return !isAdult(sourceId: record.sourceId, manga: record.manga)
+        // A source known to be adult is answered without reading the title's details.
+        if isAdultSource(item.judgedSourceId) { return false }
+        return !isAdult(sourceId: item.judgedSourceId, manga: item.judgedManga)
     }
 
     func allows(sourceInfo info: SourceInfo) -> Bool { !restricted || !info.isNSFW }
+}
+
+/// Something that belongs to a title, and so may have to be hidden with it.
+protocol AdultJudged {
+    var judgedSourceId: String { get }
+    var judgedManga: Manga? { get }
+}
+
+extension Manga: AdultJudged {
+    var judgedSourceId: String { sourceId }
+    var judgedManga: Manga? { self }
+}
+
+extension LibraryEntry: AdultJudged {
+    var judgedSourceId: String { sourceId }
+    var judgedManga: Manga? { manga }
+}
+
+extension FavoriteChapter: AdultJudged {
+    var judgedSourceId: String { sourceId }
+    var judgedManga: Manga? { manga }
+}
+
+extension ChapterProgress: AdultJudged {
+    var judgedSourceId: String { sourceId }
+    var judgedManga: Manga? { manga }
+}
+
+extension DownloadManager.Record: AdultJudged {
+    var judgedSourceId: String { sourceId }
+    var judgedManga: Manga? { manga }
+}
+
+/// Sources that were 18+ when installed. Their titles stay hidden after the extension is removed, which is
+/// when nothing else would say that they are.
+enum KnownAdultSources {
+    private static let key = "content.adultSources"
+
+    static var ids: Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
+
+    /// An extension that no longer calls itself 18+ is forgotten again.
+    static func note(_ info: SourceInfo) {
+        var known = ids
+        let changed = info.isNSFW ? known.insert(info.id).inserted : known.remove(info.id) != nil
+        if changed { UserDefaults.standard.set(known.sorted(), forKey: key) }
+    }
+
+    static func contains(_ id: String) -> Bool { ids.contains(id) }
 }

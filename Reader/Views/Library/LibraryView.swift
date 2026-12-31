@@ -59,7 +59,10 @@ struct LibraryView: View {
 
     /// The latest reading, for Continue Reading.
     nonisolated private static var recentReading: FetchDescriptor<ChapterProgress> {
-        var descriptor = FetchDescriptor<ChapterProgress>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
+        // Chapters only marked as read carry no time.
+        let never = Date(timeIntervalSince1970: 0)
+        var descriptor = FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.updatedAt > never },
+                                                          sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
         descriptor.fetchLimit = 300
         return descriptor
     }
@@ -120,6 +123,13 @@ struct LibraryView: View {
         }
     }
 
+    /// Why no title shows although the library has some.
+    private func emptyReason(_ shelf: Shelf) -> String {
+        if let tag = shelf.activeCategory, shelf.counts[tag.id] ?? 0 == 0 { return "No titles have this tag yet. Touch and hold a title to tag it." }
+        if !query.isEmpty { return "No titles match." }
+        return "Everything here has been read."
+    }
+
     private var columns: [GridItem] {
         layout == .compact ? [GridItem(.adaptive(minimum: 80, maximum: 110), spacing: 10)]
             : [GridItem(.adaptive(minimum: 108, maximum: 180), spacing: 14)]
@@ -153,9 +163,9 @@ struct LibraryView: View {
                 let items = visible(on: shelf)
                 if items.isEmpty {
                     ContentUnavailableView {
-                        Label(unreadOnly ? "Nothing Unread" : "Nothing Here", systemImage: "books.vertical")
+                        Label(unreadOnly && query.isEmpty ? "Nothing Unread" : "Nothing Here", systemImage: "books.vertical")
                     } description: {
-                        Text(shelf.activeCategory == nil ? "No titles match." : "No titles have this tag yet. Touch and hold a title to tag it.")
+                        Text(emptyReason(shelf))
                     }
                     .padding(.top, 40)
                 } else if layout == .list {
@@ -262,6 +272,7 @@ struct LibraryView: View {
             // Encrypted and still locked: this is only a stand-in for the real library.
             guard !Vault.shared.enabled || Vault.shared.active else { return }
             await refreshLocal()
+            warmCovers()
             let last = UserDefaults.standard.double(forKey: LibraryUpdater.lastRefreshKey)
             if autoRefresh, Date.now.timeIntervalSince1970 - last > 6 * 3600 { await updateLibrary() }
         }
@@ -291,8 +302,9 @@ struct LibraryView: View {
             newTitle = entry.displayTitle
             renaming = entry
         }
-        Button("Tags…", systemImage: "tag") { tagging = entry }
-        if !categories.isEmpty {
+        if categories.isEmpty {
+            Button("Tags…", systemImage: "tag") { tagging = entry }
+        } else {
             Menu("Tags", systemImage: "tag") {
                 ForEach(categories) { category in
                     let member = entry.categoryIds.contains(category.id)
@@ -302,6 +314,8 @@ struct LibraryView: View {
                         Label(category.name, systemImage: member ? "checkmark" : "circle")
                     }
                 }
+                Divider()
+                Button("New Tag…", systemImage: "plus") { tagging = entry }
             }
         }
         if entry.unreadCount > 0 {
@@ -481,7 +495,7 @@ struct LibraryView: View {
             let read = (try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.mangaKey == key && $0.completed }))) ?? []
             let ids = Set(read.map(\.chapterId))
             let hidden = TitleSettings.find(key, in: context)?.hiddenGroups ?? []
-            let unread = (ChapterCache.load(for: key)?.uniqued() ?? []).without(groups: hidden).filter { !ids.contains($0.id) }
+            let unread = (ChapterCache.load(for: key)?.uniqued() ?? []).without(groups: hidden).unread(ids)
             count += unread.count
             DownloadManager.shared.download(unread.reversed(), of: entry.manga)
         }
@@ -525,6 +539,16 @@ struct LibraryView: View {
             }
         case .failure(let error):
             message = error.localizedDescription
+        }
+    }
+
+    /// Reads the covers on the device ahead of scrolling to them, away from the main thread.
+    private func warmCovers() {
+        let shelf = shelf
+        let keys = visible(on: shelf).prefix(60).map(\.key)
+        let size = CoverSettings.shared.quality.dimension
+        Task.detached(priority: .utility) {
+            for key in keys { _ = CoverStore.picture(for: key, maxDimension: size) }
         }
     }
 

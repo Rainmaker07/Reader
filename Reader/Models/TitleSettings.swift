@@ -102,19 +102,75 @@ extension Array where Element == Chapter {
         groups.isEmpty ? self : filter { !groups.contains($0.group) }
     }
 
+    /// The unread chapters, each chapter once: when several groups made one, reading any of them counts, and only
+    /// one of the others is listed. The order is kept.
+    func unread(_ read: Set<String>) -> [Chapter] {
+        var numbered: [Double: [Chapter]] = [:]
+        var often: [String: Int] = [:]
+        for chapter in self {
+            often[chapter.group, default: 0] += 1
+            if let number = chapter.number { numbered[number, default: []].append(chapter) }
+        }
+        // Volumes only tell chapters apart where two are stated: a group may leave them out.
+        let copies = numbered.values.flatMap { (list: [Chapter]) -> [[Chapter]] in
+            Set(list.compactMap(\.volume)).count < 2 ? [list] : [[Chapter]](Dictionary(grouping: list, by: \.volume).values)
+        }
+        var wanted: Set<String> = []
+        for list in copies {
+            // Parts of one chapter share its number within a group, so the group with the most says how many there are.
+            let groups = Dictionary(grouping: list, by: \.group)
+            guard let best = groups.max(by: { ($0.value.count, often[$0.key] ?? 0, $1.key) < ($1.value.count, often[$1.key] ?? 0, $0.key) }) else { continue }
+            let left = best.value.count - list.filter { read.contains($0.id) }.count
+            if left > 0 { wanted.formUnion(best.value.filter { !read.contains($0.id) }.suffix(left).map(\.id)) }
+        }
+        return filter { $0.number == nil ? !read.contains($0.id) : wanted.contains($0.id) }
+    }
+
+    /// The chapter after (`step` -1, the list is newest first) or before (+1) the one at `index`, passing over other
+    /// groups' copies of it and keeping to its group where the next chapter has one.
+    func neighbour(of index: Int, step: Int) -> Chapter? {
+        let current = self[index]
+        var next = index + step
+        while indices.contains(next), self[next].isCopy(of: current) { next += step }
+        guard indices.contains(next) else { return nil }
+        let found = self[next]
+        if found.group == current.group { return found }
+        var other = next + step
+        while indices.contains(other), self[other].isCopy(of: found) {
+            if self[other].group == current.group { return self[other] }
+            other += step
+        }
+        return found
+    }
+
     /// The most recently read unfinished chapter, else the first unread one after it, else the oldest unread one.
     /// The list is newest first.
     func toContinue(from progress: [ChapterProgress]) -> (chapter: Chapter, page: Int)? {
         let map = Dictionary(progress.map { ($0.chapterId, $0) }, uniquingKeysWith: { a, b in a.updatedAt > b.updatedAt ? a : b })
-        func unread(_ chapter: Chapter) -> Bool { map[chapter.id]?.completed != true }
+        let done = Set(map.values.filter(\.completed).map(\.chapterId))
+        let left = Set(unread(done).map(\.id))
+        /// The unread copy to show for a chapter: the one by `group` if it has one.
+        func pick(_ chapter: Chapter, group: String) -> (chapter: Chapter, page: Int) {
+            let own = first { $0.group == group && $0.isCopy(of: chapter) && map[$0.id]?.completed != true }
+            let chosen = chapter.group == group ? chapter : own ?? chapter
+            return (chosen, map[chosen.id]?.page ?? 0)
+        }
         let ids = Set(map.keys)
         if let index = indices.filter({ ids.contains(self[$0].id) })
             .max(by: { (map[self[$0].id]?.updatedAt ?? .distantPast) < (map[self[$1].id]?.updatedAt ?? .distantPast) }) {
             let chapter = self[index]
-            if unread(chapter) { return (chapter, map[chapter.id]?.page ?? 0) }
-            if let next = self[..<index].last(where: unread) { return (next, map[next.id]?.page ?? 0) }
+            if map[chapter.id]?.completed != true { return (chapter, map[chapter.id]?.page ?? 0) }
+            if let next = self[..<index].last(where: { left.contains($0.id) }) { return pick(next, group: chapter.group) }
         }
-        if let first = last(where: unread) { return (first, map[first.id]?.page ?? 0) }
+        if let oldest = last(where: { left.contains($0.id) }) { return (oldest, map[oldest.id]?.page ?? 0) }
         return last.map { ($0, 0) }
+    }
+}
+
+extension Chapter {
+    /// The same chapter by another group. A volume that only one of them states doesn't tell them apart.
+    func isCopy(of other: Chapter) -> Bool {
+        guard let number, number == other.number, group != other.group else { return false }
+        return volume == other.volume || volume == nil || other.volume == nil
     }
 }

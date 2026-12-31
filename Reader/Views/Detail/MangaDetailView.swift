@@ -20,11 +20,15 @@ struct MangaDetailView: View {
     @State private var error: String?
     @State private var expanded = false
     @State private var session: ReaderSession?
-    @State private var offline = false
+    /// Why the saved list shows instead of a fresh one.
+    @State private var offline: String?
     @State private var loaded = false
     /// Chapter ids ticked while several are being picked; nil otherwise.
     @State private var selection: Set<String>?
     @State private var removing = false
+    /// Downloads about to be deleted, several at once, once confirmed.
+    @State private var deleting: [String] = []
+    @State private var unfavoriting: FavoriteChapter?
     @State private var moving = false
 
     init(manga: Manga) {
@@ -45,6 +49,8 @@ struct MangaDetailView: View {
 
     private func change(_ edit: (TitleSettings) -> Void) { TitleSettings.edit(manga, in: context, edit) }
 
+    private var shownTitle: String { libraryEntry?.customTitle ?? manga.title }
+
     private var progressByChapter: [String: ChapterProgress] {
         Dictionary(progress.map { ($0.chapterId, $0) }, uniquingKeysWith: { a, b in a.updatedAt > b.updatedAt ? a : b })
     }
@@ -52,7 +58,7 @@ struct MangaDetailView: View {
     /// The chapters without the hidden groups: what is read through and counted.
     private var readable: [Chapter] { chapters.without(groups: hiddenGroups) }
 
-    private func shown(_ map: [String: ChapterProgress]) -> [Chapter] {
+    private func shown(_ map: [String: ChapterProgress], of readable: [Chapter]) -> [Chapter] {
         var list = readable
         if settings?.unreadOnly == true { list = list.filter { map[$0.id]?.completed != true } }
         if settings?.downloadedOnly == true { list = list.filter { DownloadManager.shared.isDownloaded(manga, $0) } }
@@ -67,10 +73,12 @@ struct MangaDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
+        let map = progressByChapter, readable = readable
+        let list = shown(map, of: readable)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                actions
+                actions(readable)
                 if let summary = manga.summary, !summary.isEmpty {
                     summaryView(summary)
                 }
@@ -78,20 +86,20 @@ struct MangaDetailView: View {
                     TagFlow(tags: manga.tags)
                         .padding(.horizontal)
                 }
-                chapterList
+                chapterList(list, map: map)
             }
             .padding(.bottom, 40)
         }
         .background(alignment: .top) { backdrop }
         .safeAreaInset(edge: .bottom) {
-            if let selection { selectionBar(selection) }
+            if let selection { selectionBar(selection, listed: list) }
         }
-        .navigationTitle(manga.title)
+        .navigationTitle(shownTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if !isLocal, !chapters.isEmpty {
-                    downloadMenu
+                    downloadMenu(readable, map: map)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -125,6 +133,15 @@ struct MangaDetailView: View {
         } message: {
             Text("Its tags and the name you gave it are forgotten. Your reading progress stays.")
         }
+        .confirmationDialog("Delete \(deleting.count) download\(deleting.count == 1 ? "" : "s")?",
+                            isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }),
+                            titleVisibility: .visible, presenting: deleting) { ids in
+            Button("Delete", role: .destructive) {
+                ids.forEach { DownloadManager.shared.delete($0) }
+                selection = nil
+            }
+        }
+        .confirmsRemovingFavorite($unfavoriting)
     }
 
     private var moreMenu: some View {
@@ -147,7 +164,7 @@ struct MangaDetailView: View {
     // MARK: Sections
 
     private var backdrop: some View {
-        RemoteImage(url: manga.coverURL, sourceId: manga.sourceId)
+        RemoteImage(url: manga.coverURL, sourceId: manga.sourceId, saved: libraryEntry == nil ? nil : manga)
             .frame(height: 380)
             .blur(radius: 40, opaque: true)
             .overlay(LinearGradient(colors: [.clear, Color(.systemBackground)], startPoint: .top, endPoint: .bottom))
@@ -159,14 +176,14 @@ struct MangaDetailView: View {
     private var header: some View {
         HStack(alignment: .bottom, spacing: 16) {
             Button { viewingCover = true } label: {
-                CoverCard(title: "", coverURL: manga.coverURL, sourceId: manga.sourceId)
+                CoverCard(title: "", coverURL: manga.coverURL, sourceId: manga.sourceId, saved: libraryEntry == nil ? nil : manga)
             }
             .buttonStyle(.plain)
             .disabled(manga.coverURL == nil)
             .accessibilityLabel("View Cover")
             .frame(width: 128)
             VStack(alignment: .leading, spacing: 6) {
-                Text(manga.title)
+                Text(shownTitle)
                     .font(.title2.bold())
                     .lineLimit(4)
                 if let author = manga.author {
@@ -198,7 +215,7 @@ struct MangaDetailView: View {
         return "\(verb) \(chapter.displayTitle)"
     }
 
-    private var actions: some View {
+    private func actions(_ readable: [Chapter]) -> some View {
         let target = readable.toContinue(from: progress)
         return GlassEffectContainer(spacing: 10) {
             VStack(spacing: 10) {
@@ -242,13 +259,12 @@ struct MangaDetailView: View {
         .padding(.horizontal)
     }
 
-    private var downloadMenu: some View {
+    private func downloadMenu(_ readable: [Chapter], map: [String: ChapterProgress]) -> some View {
         let downloads = DownloadManager.shared
-        let map = progressByChapter
-        // Chapters are listed newest first, so the oldest unread chapters are at the end.
-        let unread = readable.reversed().filter { map[$0.id]?.completed != true }
+        // Chapters are listed newest first, so the oldest unread chapters are at the end. One group's copy of each.
         func download(next count: Int) {
-            downloads.download(Array(unread.prefix(count)), of: manga)
+            let read = Set(map.values.filter(\.completed).map(\.chapterId))
+            downloads.download(Array(readable.unread(read).reversed().prefix(count)), of: manga)
         }
         return Menu {
             Button("Next Chapter", systemImage: "arrow.down.circle") {
@@ -264,12 +280,12 @@ struct MangaDetailView: View {
                 download(next: .max)
             }
             Button("All Chapters", systemImage: "arrow.down.to.line") {
-                downloads.download(Array(readable.reversed()), of: manga)
+                downloads.download(Array(readable.unread([]).reversed()), of: manga)
             }
             if !downloads.downloads(for: manga.key).isEmpty {
                 Divider()
                 Button("Delete Downloads", systemImage: "trash", role: .destructive) {
-                    downloads.delete(mangaKey: manga.key)
+                    deleting = downloads.downloads(for: manga.key).map(\.id)
                 }
             }
         } label: {
@@ -312,10 +328,8 @@ struct MangaDetailView: View {
         .buttonBorderShape(.circle)
     }
 
-    private var chapterList: some View {
-        let map = progressByChapter
-        let list = shown(map)
-        return VStack(alignment: .leading, spacing: 0) {
+    private func chapterList(_ list: [Chapter], map: [String: ChapterProgress]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(chapters.isEmpty ? "Chapters"
                      : list.count == chapters.count ? "\(chapters.count) Chapters" : "\(list.count) of \(chapters.count) Chapters")
@@ -335,8 +349,8 @@ struct MangaDetailView: View {
             .padding(.horizontal)
             .padding(.bottom, 8)
 
-            if offline {
-                Label("Offline. Showing saved chapters. Downloaded chapters can still be read.", systemImage: "wifi.slash")
+            if let offline {
+                Label("Showing saved chapters. Downloaded chapters can still be read. \(offline)", systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
@@ -441,8 +455,7 @@ struct MangaDetailView: View {
         .buttonStyle(.plain)
     }
 
-    private func selectionBar(_ picked: Set<String>) -> some View {
-        let listed = shown(progressByChapter)
+    private func selectionBar(_ picked: Set<String>, listed: [Chapter]) -> some View {
         let targets = chapters.filter { picked.contains($0.id) }
         let all = !listed.isEmpty && listed.allSatisfy { picked.contains($0.id) }
         return HStack(spacing: 4) {
@@ -465,8 +478,8 @@ struct MangaDetailView: View {
                         selection = nil
                     }
                     Button("Delete Downloads", systemImage: "trash", role: .destructive) {
-                        for chapter in targets { DownloadManager.shared.delete(DownloadManager.id(manga: manga, chapter: chapter)) }
-                        selection = nil
+                        deleting = targets.filter { DownloadManager.shared.isDownloaded(manga, $0) }
+                            .map { DownloadManager.id(manga: manga, chapter: $0) }
                     }
                 }
                 .disabled(targets.isEmpty)
@@ -486,7 +499,7 @@ struct MangaDetailView: View {
             if let favorite {
                 Button("Favorite Tags…", systemImage: "tag") { taggingFavorite = favorite }
                 Button("Favorite Cover…", systemImage: "crop") { choosingCover = favorite }
-                Button("Remove from Favorites", systemImage: "heart.slash") { context.delete(favorite) }
+                Button("Remove from Favorites", systemImage: "heart.slash") { favorite.remove(asking: $unfavoriting, context: context) }
             } else {
                 Button("Add to Favorites", systemImage: "heart") {
                     let favorite = FavoriteChapter(manga: manga, chapter: chapter)
@@ -586,7 +599,7 @@ struct MangaDetailView: View {
         let fresh = list.uniqued(), key = manga.key
         let before = chapters
         if fresh != chapters { chapters = fresh }
-        offline = false
+        offline = nil
         error = nil
         loaded = true
         Task.detached(priority: .utility) { ChapterCache.save(fresh, for: key) }
@@ -622,7 +635,7 @@ struct MangaDetailView: View {
             error = reason
         } else {
             if chapters.isEmpty { chapters = known }
-            offline = true
+            offline = reason
             error = nil
         }
     }
@@ -650,6 +663,8 @@ struct MangaDetailView: View {
             if !read, map[chapter.id] == nil { continue }
             let record = map[chapter.id] ?? {
                 let p = ChapterProgress(manga: manga, chapter: chapter, mangaData: mangaData)
+                // Marked, not read: it stays out of History and Continue Reading.
+                p.updatedAt = .distantPast
                 context.insert(p)
                 return p
             }()

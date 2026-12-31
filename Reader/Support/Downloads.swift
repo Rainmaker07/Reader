@@ -103,7 +103,7 @@ final class DownloadManager {
     nonisolated static func id(manga: Manga, chapter: Chapter) -> String { "\(manga.key)|\(chapter.id)" }
 
     private static func folderName(_ id: String) -> String {
-        SHA256.hash(data: Data(id.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        Data(id.utf8).shortHash(12)
     }
 
     private func folder(_ id: String) -> URL {
@@ -496,7 +496,7 @@ enum ChapterCache {
     }()
 
     private static func file(_ mangaKey: String) -> URL {
-        let hash = SHA256.hash(data: Data(mangaKey.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let hash = Data(mangaKey.utf8).shortHash(12)
         return root.appending(path: "\(hash).json")
     }
 

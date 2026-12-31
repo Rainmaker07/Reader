@@ -15,6 +15,7 @@ struct FavoritesView: View {
     @State private var session: ReaderSession?
     @State private var tagging: FavoriteChapter?
     @State private var choosingCover: FavoriteChapter?
+    @State private var removing: FavoriteChapter?
     @State private var managingTags = false
     private let access = ContentAccess.shared
 
@@ -81,6 +82,7 @@ struct FavoritesView: View {
         .sheet(item: $tagging) { EntryTagsSheet(entry: $0) }
         .sheet(item: $choosingCover) { CoverPicker(favorite: $0) }
         .sheet(isPresented: $managingTags) { TagsManagerView() }
+        .confirmsRemovingFavorite($removing)
         .mangaNavigation()
     }
 
@@ -168,7 +170,7 @@ struct FavoritesView: View {
                 NavigationLink(value: manga) { Label("Open Title", systemImage: "book") }
             }
             Divider()
-            Button("Remove from Favorites", systemImage: "heart.slash", role: .destructive) { context.delete(favorite) }
+            Button("Remove from Favorites", systemImage: "heart.slash", role: .destructive) { favorite.remove(asking: $removing, context: context) }
         }
     }
 
@@ -184,8 +186,9 @@ struct FavoritesView: View {
             queue.append(ReaderStop(manga: itemManga, chapter: itemChapter))
         }
         let mangaKey = favorite.mangaKey, progressKey = favorite.key
+        let hidden = TitleSettings.find(mangaKey, in: context)?.hiddenGroups ?? []
         Task {
-            let found = await ChapterPages.place(saved, mangaKey: mangaKey)
+            let found = await ChapterPages.place(saved, mangaKey: mangaKey, hidden: hidden)
             let progress = try? context.fetch(FetchDescriptor<ChapterProgress>(predicate: #Predicate { $0.key == progressKey })).first
             session = ReaderSession(manga: manga, chapters: found.chapters, chapter: found.chapter,
                                     startPage: progress?.completed == false ? progress?.page ?? 0 : 0,
@@ -268,5 +271,34 @@ struct FavoriteGroup: Identifiable {
             return a.item.chapterTitle.localizedStandardCompare(b.item.chapterTitle) == .orderedAscending
         }
         .map(\.item)
+    }
+}
+
+extension FavoriteChapter {
+    /// Removes it, asking first when tags or a chosen cover would be lost.
+    @MainActor
+    func remove(asking: Binding<FavoriteChapter?>, context: ModelContext) {
+        if categoryIds.isEmpty, coverData == nil { context.delete(self) } else { asking.wrappedValue = self }
+    }
+}
+
+extension View {
+    func confirmsRemovingFavorite(_ favorite: Binding<FavoriteChapter?>) -> some View {
+        modifier(RemoveFavoriteDialog(favorite: favorite))
+    }
+}
+
+private struct RemoveFavoriteDialog: ViewModifier {
+    @Binding var favorite: FavoriteChapter?
+    @Environment(\.modelContext) private var context
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Remove from Favorites?",
+                                   isPresented: Binding(get: { favorite != nil }, set: { if !$0 { favorite = nil } }),
+                                   titleVisibility: .visible, presenting: favorite) { favorite in
+            Button("Remove", role: .destructive) { context.delete(favorite) }
+        } message: { _ in
+            Text("Its tags and the cover you chose are forgotten.")
+        }
     }
 }

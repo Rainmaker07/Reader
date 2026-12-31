@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.13.0]
+
+### Fixed
+- Restricted titles stay hidden after their extension is removed, and extensions installed from a file can be restricted.
+- Marking chapters as read no longer fills History or Continue Reading.
+- With several translation groups, next and previous move to another chapter, and each chapter counts once as unread and is downloaded once.
+- Paperback series that restart numbering in each volume are listed in order.
+- A failed chapter refresh says why instead of "Offline".
+- The library says why a filtered view is empty.
+- Moving a title to another source keeps its translation language.
+- New-chapter notifications leave out titles hidden by the setting.
+- Titles renamed in the library show that name in History, Downloads, the reader and the title page.
+- Restoring a backup and adding a repository show that they are working.
+- One Tags entry in the library's long-press menu.
+- Deleting several downloads, cancelling all downloads and removing a tagged favorite ask first.
+- In right-to-left reading the chapter buttons point the same way as the slider.
+
+### Improved
+- Long webtoon pages are no longer decoded twice, and downloads for pages you skipped are stopped.
+- Smoother library scrolling, History and title pages; less stutter when leaving the app.
+- Auto-scroll waits for pages that are still loading.
+
 ## [0.12.3]
 
 ### Fixed

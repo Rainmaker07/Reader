@@ -5,6 +5,7 @@ struct ExtensionsView: View {
     @Environment(SourceManager.self) private var manager
     @State private var addingRepo = false
     @State private var repoURL = ""
+    @State private var adding = false
     @State private var working: Set<String> = []
     @State private var alert: String?
     @State private var importingFile = false
@@ -27,7 +28,14 @@ struct ExtensionsView: View {
                         Button("Remove", role: .destructive) { manager.removeRepository(repo) }
                     }
                 }
-                Button("Add Repository", systemImage: "plus.circle.fill") { addingRepo = true }
+                if adding {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text("Adding repository…").foregroundStyle(.secondary)
+                    }
+                } else {
+                    Button("Add Repository", systemImage: "plus.circle.fill") { addingRepo = true }
+                }
             } header: {
                 Text("Repositories")
             } footer: {
@@ -77,7 +85,7 @@ struct ExtensionsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("Add Repository", systemImage: "plus") { addingRepo = true }
+                    Button("Add Repository", systemImage: "plus") { addingRepo = true }.disabled(adding)
                     Button("Install from File", systemImage: "doc.badge.plus") { importingFile = true }
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await manager.refreshRepositories() } }
                 } label: {
@@ -94,7 +102,9 @@ struct ExtensionsView: View {
             Button("Add") {
                 let url = repoURL
                 repoURL = ""
+                adding = true
                 Task {
+                    defer { adding = false }
                     do { try await manager.addRepository(url) } catch { alert = error.localizedDescription }
                 }
             }

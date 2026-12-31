@@ -45,7 +45,7 @@ enum CoverStore {
     /// Lists build their rows again on every redraw, so reading and decoding happens once per title.
     nonisolated(unsafe) private static let memory: NSCache<NSString, Kept> = {
         let c = NSCache<NSString, Kept>()
-        c.totalCostLimit = 64 << 20
+        c.totalCostLimit = 128 << 20
         return c
     }()
 
@@ -71,7 +71,7 @@ enum CoverStore {
     @MainActor static var checked: Set<String> = []
 
     static func digest(_ data: Data) -> String {
-        SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
+        data.shortHash(16)
     }
 
     private static func file(_ mangaKey: String) -> URL {

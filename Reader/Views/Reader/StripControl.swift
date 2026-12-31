@@ -20,6 +20,15 @@ final class StripControl {
     /// Points a second.
     @ObservationIgnored var speed: CGFloat = 80
     @ObservationIgnored var onEnd: () -> Void = {}
+    /// Pages on screen, and pages that don't have their picture yet.
+    @ObservationIgnored private var onScreen: Set<Int> = []
+    @ObservationIgnored private var unloaded: Set<Int> = []
+
+    func page(_ index: Int, isVisible: Bool) { if isVisible { onScreen.insert(index) } else { onScreen.remove(index) } }
+    func page(_ index: Int, isLoading: Bool) { if isLoading { unloaded.insert(index) } else { unloaded.remove(index) } }
+    func forgetPages() { onScreen = []; unloaded = [] }
+    /// Scrolling by itself waits rather than run past a spinner.
+    var isWaiting: Bool { !onScreen.isDisjoint(with: unloaded) }
 
     static let largest: CGFloat = 3
 
@@ -113,7 +122,7 @@ final class StripControl {
     private func tick(_ seconds: Double) {
         guard let view = scrollView, view.window != nil else { return }
         // The finger comes first.
-        guard !view.isTracking, !view.isDecelerating else {
+        guard !view.isTracking, !view.isDecelerating, !isWaiting else {
             place = view.contentOffset.y
             return
         }

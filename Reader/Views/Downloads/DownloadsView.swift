@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 /// Downloaded chapters, the download queue, and offline storage settings.
@@ -6,6 +7,10 @@ struct DownloadsView: View {
     @AppStorage("downloads.deleteAfterRead") private var deleteAfterRead = false
     @AppStorage(ContentAccess.hideInLibraryKey) private var hideAdult = false
     @State private var confirmDeleteAll = false
+    @State private var confirmCancelAll = false
+    /// The title whose downloads are about to be deleted.
+    @State private var deleting: (key: String, title: String)?
+    @Query private var entries: [LibraryEntry]
 
     private struct MangaGroup: Identifiable {
         let id: String
@@ -15,10 +20,23 @@ struct DownloadsView: View {
 
     private let access = ContentAccess.shared
 
+    /// Names given in the library, by title key.
+    private var names: [String: (given: String, original: String)] {
+        Dictionary(entries.compactMap { entry in entry.customTitle.map { (entry.key, ($0, entry.title)) } }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// A waiting chapter's "Title · Chapter", with the library's name for the title.
+    private func label(_ id: String) -> String {
+        let text = downloads.titles[id] ?? id
+        guard let name = names.first(where: { id.hasPrefix($0.key + "|") })?.value, text.hasPrefix(name.original) else { return text }
+        return name.given + text.dropFirst(name.original.count)
+    }
+
     private var groups: [MangaGroup] {
-        Dictionary(grouping: downloads.records.values.filter { access.lists($0, hideAdult: hideAdult) }, by: \.mangaKey)
+        let names = names
+        return Dictionary(grouping: downloads.records.values.filter { access.lists($0, hideAdult: hideAdult) }, by: \.mangaKey)
             .map { key, records in
-                MangaGroup(id: key, title: records.first?.mangaTitle ?? key,
+                MangaGroup(id: key, title: names[key]?.given ?? records.first?.mangaTitle ?? key,
                       records: records.sorted { ($0.chapterNumber ?? 0, $0.completedAt) > ($1.chapterNumber ?? 0, $1.completedAt) })
             }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -36,7 +54,7 @@ struct DownloadsView: View {
                     ForEach(activeIds, id: \.self) { id in
                         let state = downloads.progress[id] ?? .init()
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(downloads.titles[id] ?? id).lineLimit(2)
+                            Text(label(id)).lineLimit(2)
                             if state.isQueued {
                                 Text(downloads.waitsForWifi(id) ? "Waiting for Wi-Fi…" : "Waiting…").font(.caption).foregroundStyle(.secondary)
                             } else {
@@ -52,7 +70,7 @@ struct DownloadsView: View {
                     HStack {
                         Text("Downloading")
                         Spacer()
-                        Button("Cancel All") { activeIds.forEach { downloads.cancel($0) } }
+                        Button("Cancel All") { confirmCancelAll = true }
                             .font(.caption.weight(.semibold))
                             .textCase(nil)
                     }
@@ -64,7 +82,7 @@ struct DownloadsView: View {
                     ForEach(failedIds, id: \.self) { id in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(downloads.titles[id] ?? id).lineLimit(2)
+                                Text(label(id)).lineLimit(2)
                                 Text(downloads.errors[id] ?? "").font(.caption).foregroundStyle(.red)
                             }
                             Spacer()
@@ -112,7 +130,7 @@ struct DownloadsView: View {
                             Text(group.title)
                         }
                         Spacer()
-                        Button("Delete", role: .destructive) { downloads.delete(mangaKey: group.id) }
+                        Button("Delete", role: .destructive) { deleting = (group.id, group.title) }
                             .font(.caption.weight(.semibold))
                             .textCase(nil)
                     }
@@ -142,6 +160,15 @@ struct DownloadsView: View {
                     Text("Download chapters from a title's page to read them offline.")
                 }
             }
+        }
+        .confirmationDialog("Cancel every waiting download?", isPresented: $confirmCancelAll, titleVisibility: .visible) {
+            Button("Cancel Downloads", role: .destructive) { activeIds.forEach { downloads.cancel($0) } }
+            Button("Keep Downloading", role: .cancel) {}
+        }
+        .confirmationDialog("Delete the downloads of “\(deleting?.title ?? "")”?",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { title in
+            Button("Delete", role: .destructive) { downloads.delete(mangaKey: title.key) }
         }
         .confirmationDialog("Delete every downloaded chapter?", isPresented: $confirmDeleteAll, titleVisibility: .visible) {
             Button("Delete All", role: .destructive) {

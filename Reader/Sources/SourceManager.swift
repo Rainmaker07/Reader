@@ -64,6 +64,7 @@ final class SourceManager {
         if let data = try? Data(contentsOf: stateURL), let state = try? JSONDecoder().decode(State.self, from: data) {
             repositories = state.repositories
             installed = state.installed
+            state.installed.forEach { KnownAdultSources.note($0.info) }
         }
         sources = [local]
         loading = Task {
@@ -376,6 +377,7 @@ final class SourceManager {
         } else {
             installed.append(record)
         }
+        KnownAdultSources.note(info)
         save()
         loadErrors[record.id] = nil
         add(source)
@@ -432,6 +434,11 @@ final class SourceManager {
         [AidokuSettings.legacyKey(id, ""), AidokuSettings.nextKey(id, "")]
     }
 
+    /// Whether a Paperback bundle rates itself adult, as in `contentRating: ContentRating.ADULT`.
+    nonisolated static func declaresAdult(_ bundle: String) -> Bool {
+        bundle.range(of: #"contentRating["']?\s*:\s*[A-Za-z0-9_$.\["']*ADULT"#, options: .regularExpression) != nil
+    }
+
     /// Install a `.aix` (Aidoku) or `.js` (Paperback) file picked from Files.
     func installFile(_ url: URL) async throws {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -443,15 +450,21 @@ final class SourceManager {
         let kind: SourceKind = url.pathExtension.lowercased() == "aix" ? .aidoku : .paperback
         var id = url.deletingPathExtension().lastPathComponent
         var name = id
+        var declared = false
         if kind == .aidoku, let archive = try? ZipArchive(url: temp),
            let entry = archive.entries.first(where: { $0.path.hasSuffix("source.json") }),
            let json = try? JSONSerialization.jsonObject(with: archive.extract(entry)) as? [String: Any] {
             let info = json["info"] as? [String: Any] ?? json
             id = info["id"] as? String ?? id
             name = info["name"] as? String ?? name
+            declared = (info["nsfw"] as? Int ?? 0) >= 2 || (info["contentRating"] as? Int ?? 0) >= 2
+        } else if kind == .paperback {
+            declared = Self.declaresAdult(String(decoding: data, as: UTF8.self))
         }
+        // A file that says nothing is still 18+ when the same source is known to be, here or in a repository.
+        let isNSFW = declared || KnownAdultSources.contains(id) || available.contains { $0.sourceId == id && $0.isNSFW }
         let ext = AvailableExtension(sourceId: id, name: name, version: "local", language: nil, iconURL: nil,
-                                     downloadURL: temp, kind: kind, isNSFW: false, summary: "Installed from a file", repository: temp)
+                                     downloadURL: temp, kind: kind, isNSFW: isNSFW, summary: "Installed from a file", repository: temp)
         try await install(ext)
     }
 }

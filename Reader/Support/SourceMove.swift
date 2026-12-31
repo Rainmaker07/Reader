@@ -100,6 +100,7 @@ enum SourceMove {
                 $0.mode = settings.mode
                 $0.autoDownload = settings.autoDownload
                 $0.oldestFirst = settings.oldestFirst
+                $0.language = settings.language
             }
             context.delete(settings)
         }

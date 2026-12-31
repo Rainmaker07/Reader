@@ -23,7 +23,7 @@ enum LibraryUpdater {
 
     /// Unread chapters for a title given its chapter list and the ids already read.
     static func unread(_ chapters: [Chapter], read: Set<String>) -> Int {
-        chapters.filter { !read.contains($0.id) }.count
+        chapters.unread(read).count
     }
 
     /// The chapters that are new. A source can take one away as it adds another, so ids are compared, not just counts.
@@ -58,14 +58,19 @@ enum LibraryUpdater {
         let settings = TitleSettings.find(entry.key, in: context)
         let hidden = settings?.hiddenGroups ?? []
         let new = Self.gained(chapters, since: known, lastCount: entry.lastChapterCount).without(groups: hidden)
-        // A notification must not name a title that is hidden right now.
-        if !new.isEmpty, ContentAccess.shared.allows(entry) { summary.updated.append((entry.displayTitle, new.count)) }
-        if !new.isEmpty, settings?.autoDownload ?? DownloadManager.autoDownloads {
-            DownloadManager.shared.download(new.reversed(), of: entry.manga, automatic: true)
+        // Read now, not at the start: chapters may have been read during the refresh.
+        let read = readIds(context, mangaKey: entry.key)[entry.key] ?? []
+        // Another group's copy of a chapter is not news, and needn't be downloaded twice.
+        let wanted = Set(chapters.without(groups: hidden).unread(read).map(\.id))
+        let fresh = new.filter { wanted.contains($0.id) }
+        // A notification must not name a title that is hidden, by the restricted passcode or by the setting.
+        let hideAdult = UserDefaults.standard.bool(forKey: ContentAccess.hideInLibraryKey)
+        if !fresh.isEmpty, ContentAccess.shared.lists(entry, hideAdult: hideAdult) { summary.updated.append((entry.displayTitle, fresh.count)) }
+        if !fresh.isEmpty, settings?.autoDownload ?? DownloadManager.autoDownloads {
+            DownloadManager.shared.download(fresh.reversed(), of: entry.manga, automatic: true)
         }
         if entry.lastChapterCount != chapters.count { entry.lastChapterCount = chapters.count }
-        // Read now, not at the start: chapters may have been read during the refresh.
-        let count = unread(chapters.without(groups: hidden), read: readIds(context, mangaKey: entry.key)[entry.key] ?? [])
+        let count = unread(chapters.without(groups: hidden), read: read)
         if entry.unreadCount != count { entry.unreadCount = count }
         entry.lastCheckedAt = .now
     }
@@ -140,6 +145,8 @@ enum LibraryUpdater {
             if !read, byChapter[chapter.id] == nil { continue }
             let record = byChapter[chapter.id] ?? {
                 let created = ChapterProgress(manga: manga, chapter: chapter, mangaData: mangaData)
+                // Marked, not read: it stays out of History and Continue Reading.
+                created.updatedAt = .distantPast
                 context.insert(created)
                 byChapter[chapter.id] = created
                 return created
@@ -148,7 +155,7 @@ enum LibraryUpdater {
             if !read { record.page = 0 }
         }
         let hidden = TitleSettings.find(mangaKey, in: context)?.hiddenGroups ?? []
-        entry.unreadCount = read ? 0 : chapters.without(groups: hidden).count
+        entry.unreadCount = read ? 0 : unread(chapters.without(groups: hidden), read: [])
         return true
     }
 

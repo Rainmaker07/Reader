@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A series as reported by a source. Plain value type shared by every source runtime.
@@ -207,6 +208,11 @@ enum MangaCoder {
 }
 
 extension Data {
+    /// The first `length` bytes of its SHA-256 in hex: the file names of the caches and downloads.
+    func shortHash(_ length: Int) -> String {
+        SHA256.hash(data: self).prefix(length).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// A quick hash of the length and of pieces from the start, middle and end.
     var sampledHash: Int {
         var hasher = Hasher()

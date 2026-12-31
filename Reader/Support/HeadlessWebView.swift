@@ -156,7 +156,7 @@ final class HeadlessWebView: NSObject, WKNavigationDelegate {
     /// Compiles a content blocker rule list (JSON) and applies it to this web view.
     func setRuleList(_ json: String) async -> Bool {
         // Compiled lists stay on disk, so the same rules always use the same name.
-        let name = "rules-" + SHA256.hash(data: Data(json.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let name = "rules-" + Data(json.utf8).shortHash(12)
         Self.removeOldRuleLists()
         return await withCheckedContinuation { continuation in
             WKContentRuleListStore.default().compileContentRuleList(forIdentifier: name, encodedContentRuleList: json) { list, _ in
